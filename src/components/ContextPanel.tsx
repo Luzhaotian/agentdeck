@@ -266,14 +266,16 @@ function ChangesTab({ messages }: { messages: Message[] }) {
 
       {state?.repo ? (
         <>
-          <div className="flex items-center gap-2 px-1 text-[9px] text-white/28">
-            <span>
-              {files.length} 个文件 · <span className="text-[#7fd4c1]">+{additions}</span>{" "}
-              <span className="text-[#f2a0a0]">−{deletions}</span>
-            </span>
-            {(state.ahead ?? 0) > 0 && <span>↑{state.ahead}</span>}
-            {(state.behind ?? 0) > 0 && <span>↓{state.behind}</span>}
-          </div>
+          {(files.length > 0 || (state.ahead ?? 0) > 0 || (state.behind ?? 0) > 0) && (
+            <div className="flex items-center gap-2 px-1 text-[9px] text-white/28">
+              <span>
+                {files.length} 个文件 · <span className="text-[#7fd4c1]">+{additions}</span>{" "}
+                <span className="text-[#f2a0a0]">−{deletions}</span>
+              </span>
+              {(state.ahead ?? 0) > 0 && <span>↑{state.ahead}</span>}
+              {(state.behind ?? 0) > 0 && <span>↓{state.behind}</span>}
+            </div>
+          )}
 
           {files.length === 0 ? (
             <div className="rounded-[9px] border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 text-[9.5px] leading-relaxed text-white/25">
