@@ -39,10 +39,32 @@ fn sidecar_path() -> Option<PathBuf> {
     None
 }
 
+/// The project a session works in: the directory that owns package.json,
+/// walking up from the app's working directory (dev builds launch inside
+/// src-tauri, which would otherwise make every agent operate on the shell).
+fn workspace_root() -> PathBuf {
+    if let Ok(explicit) = std::env::var("AGENTD_WORKSPACE") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut candidate = Some(cwd.as_path());
+    while let Some(dir) = candidate {
+        if dir.join("package.json").exists() {
+            return dir.to_path_buf();
+        }
+        candidate = dir.parent();
+    }
+    cwd
+}
+
 fn start_daemon() -> Option<(DaemonInfo, Child)> {
     let path = sidecar_path()?;
     let mut child = Command::new(path)
         .env("AGENTD_PORT", "0")
+        .env("AGENTD_CWD", workspace_root())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()

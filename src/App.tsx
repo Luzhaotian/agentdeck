@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/ChatView";
 import { Composer } from "./components/Composer";
 import { ContextPanel } from "./components/ContextPanel";
+import { HandoffDialog, type HandoffMode } from "./components/HandoffDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
 import type { Message, Session } from "./data";
-import { seedMessages, seedSessions } from "./data";
-import { promptDaemon } from "./lib/daemon";
+import { agents, seedMessages, seedSessions } from "./data";
+import { buildPrompt, isQuotaError } from "./lib/context";
+import { loadAppState, promptDaemon, saveAppState } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -22,6 +24,17 @@ function replyFor(text: string): string {
   return "收到。我先确认现有实现和测试覆盖，再动手改；完成后把 diff、验证结果和剩余风险一起给你。";
 }
 
+const fallbackSession: Session = {
+  id: "boot",
+  title: "未命名会话",
+  preview: "选择一个执行器开始",
+  agent: "claude",
+  model: "Claude Sonnet 4.5",
+  time: "刚刚",
+  group: "今天",
+  state: "idle",
+};
+
 export default function App() {
   const [sessions, setSessions] = useState<Session[]>(seedSessions);
   const [activeId, setActiveId] = useState("s1");
@@ -31,13 +44,67 @@ export default function App() {
   const [contextOpen, setContextOpen] = useState(true);
   const [agentId, setAgentId] = useState("claude");
   const [model, setModel] = useState("Claude Sonnet 4.5");
+  const [handoff, setHandoff] = useState<{ open: boolean; mode: HandoffMode }>({
+    open: false,
+    mode: "import",
+  });
+  const [quota, setQuota] = useState<Record<string, boolean>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(!isTauri);
+
+  const cancelRef = useRef<Map<string, () => void>>(new Map());
+  const savedRef = useRef<string>("");
 
   const activeSession = useMemo(
-    () => sessions.find((item) => item.id === activeId) ?? sessions[0],
+    () => sessions.find((item) => item.id === activeId) ?? sessions[0] ?? fallbackSession,
     [sessions, activeId],
   );
   const activeMessages = messages[activeId] ?? [];
   const busy = pending[activeId] ?? false;
+  const quotaBlocked = quota[activeId] ?? false;
+
+  /* ---------------------------------------------------------------- hydrate */
+  useEffect(() => {
+    if (!isTauri) return;
+    let cancelled = false;
+    void loadAppState().then((snapshot) => {
+      if (cancelled) return;
+      if (snapshot) {
+        setSessions(snapshot.sessions);
+        setMessages(snapshot.messages);
+        const first = snapshot.sessions[0];
+        if (first) {
+          setActiveId(first.id);
+          setAgentId(first.agent);
+          setModel(first.model);
+        }
+      }
+      setHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /* ------------------------------------------------------------------- save */
+  useEffect(() => {
+    if (!isTauri || !hydrated) return;
+    const payload = JSON.stringify({ sessions, messages });
+    if (payload === savedRef.current) return;
+    const timer = window.setTimeout(() => {
+      savedRef.current = payload;
+      void saveAppState({ sessions, messages }).then((ok) => {
+        if (!ok) setNotice("持久化失败：agentd 没有确认写入 SQLite");
+      });
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [sessions, messages, hydrated]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const selectSession = (id: string) => {
     setActiveId(id);
@@ -48,14 +115,15 @@ export default function App() {
     }
   };
 
-  const newSession = () => {
+  const newSession = (nextAgent = agentId) => {
+    const meta = agents.find((item) => item.id === nextAgent) ?? agents[0];
     const id = "s" + Date.now();
     const session: Session = {
       id,
       title: "未命名会话",
-      preview: "选择一个执行器开始",
-      agent: agentId,
-      model,
+      preview: meta.tagline,
+      agent: meta.id,
+      model: meta.defaultModel,
       time: "刚刚",
       group: "今天",
       state: "idle",
@@ -63,6 +131,9 @@ export default function App() {
     setSessions((prev) => [session, ...prev]);
     setMessages((prev) => ({ ...prev, [id]: [] }));
     setActiveId(id);
+    setAgentId(meta.id);
+    setModel(meta.defaultModel);
+    setNotice(`已用 ${meta.name} 新建会话，可点「引入上下文」带走旧记录`);
   };
 
   const changeModel = (nextAgent: string, nextModel: string) => {
@@ -76,6 +147,7 @@ export default function App() {
   };
 
   const finishTurn = (targetId: string) => {
+    cancelRef.current.delete(targetId);
     setPending((prev) => ({ ...prev, [targetId]: false }));
     setSessions((prev) =>
       prev.map((item) => (item.id === targetId ? { ...item, state: "idle" } : item)),
@@ -95,18 +167,23 @@ export default function App() {
         [targetId]: [...(prev[targetId] ?? []), assistantMessage],
       }));
       finishTurn(targetId);
-    }, 1300);
+    }, 1100);
   };
 
   const send = (text: string) => {
     if (busy) return;
     const targetId = activeId;
+    const targetSession = sessions.find((item) => item.id === targetId) ?? activeSession;
     const userMessage: Message = {
       id: makeId(),
       role: "user",
       time: nowTime(),
       blocks: [{ kind: "text", text }],
     };
+
+    const history = [...(messages[targetId] ?? []), userMessage].filter(
+      (message) => message.role !== "assistant" || message.blocks.some((b) => b.kind === "text" && b.text),
+    );
 
     setMessages((prev) => ({
       ...prev,
@@ -125,6 +202,7 @@ export default function App() {
           : item,
       ),
     );
+    setQuota((prev) => (prev[targetId] ? { ...prev, [targetId]: false } : prev));
 
     if (!isTauri) {
       runMock(targetId, text);
@@ -157,22 +235,123 @@ export default function App() {
       }));
     };
 
-    promptDaemon(text, {
-      onChunk: (chunk) => updateAssistant((current) => current + chunk),
-      onDone: () => finishTurn(targetId),
-      onError: (message) => {
-        updateAssistant((current) =>
-          (current ? current + "\n\n" : "") + "⚠️ " + message,
-        );
-        finishTurn(targetId);
-      },
-    }, { agent: agentId }).catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      updateAssistant((current) =>
-        (current ? current + "\n\n" : "") + "⚠️ " + message,
-      );
-      finishTurn(targetId);
+    const meta = agents.find((item) => item.id === targetSession.agent);
+    const cliModel = meta?.cliModels?.[targetSession.model];
+    const prompt = buildPrompt(text, {
+      messages: history,
+      sessions,
+      handoffs: targetSession.handoffs ?? [],
     });
+
+    void promptDaemon(
+      prompt,
+      {
+        onChunk: (chunk) => updateAssistant((current) => current + chunk),
+        onMeta: (info) => {
+          if (!info.model) return;
+          setSessions((prev) =>
+            prev.map((item) =>
+              item.id === targetId ? { ...item, model: info.model ?? item.model } : item,
+            ),
+          );
+          setModel(info.model);
+        },
+        onDone: () => finishTurn(targetId),
+        onError: (message) => {
+          updateAssistant((current) => (current ? current + "\n\n" : "") + "⚠️ " + message);
+          if (isQuotaError(message)) {
+            setQuota((prev) => ({ ...prev, [targetId]: true }));
+          }
+          finishTurn(targetId);
+        },
+      },
+      { agent: targetSession.agent, model: cliModel },
+    )
+      .then((dispose) => {
+        cancelRef.current.set(targetId, dispose);
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        updateAssistant((current) => (current ? current + "\n\n" : "") + "⚠️ " + message);
+        finishTurn(targetId);
+      });
+  };
+
+  const cancel = () => {
+    const dispose = cancelRef.current.get(activeId);
+    if (dispose) {
+      dispose();
+      cancelRef.current.delete(activeId);
+    }
+    setMessages((prev) => ({
+      ...prev,
+      [activeId]: [
+        ...(prev[activeId] ?? []),
+        {
+          id: makeId(),
+          role: "assistant",
+          time: nowTime(),
+          blocks: [{ kind: "text", text: "已停止这一轮执行。" }],
+        },
+      ],
+    }));
+    finishTurn(activeId);
+  };
+
+  const importHandoff = (ids: string[]) => {
+    if (ids.length === 0) {
+      setHandoff({ open: false, mode: handoff.mode });
+      return;
+    }
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.id === activeId
+          ? { ...item, handoffs: Array.from(new Set([...(item.handoffs ?? []), ...ids])) }
+          : item,
+      ),
+    );
+    setHandoff({ open: false, mode: handoff.mode });
+    setNotice(`已带入 ${ids.length} 份会话上下文，下一轮请求生效`);
+  };
+
+  const removeHandoff = (handoffId: string) => {
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.id === activeId
+          ? { ...item, handoffs: (item.handoffs ?? []).filter((id) => id !== handoffId) }
+          : item,
+      ),
+    );
+  };
+
+  const switchAgent = (nextAgent: string, ids: string[]) => {
+    const source = activeSession;
+    const sourceAgent = agents.find((item) => item.id === source.agent);
+    const meta = agents.find((item) => item.id === nextAgent) ?? agents[0];
+    const id = "s" + Date.now();
+    const copied = (messages[source.id] ?? []).map((message) => ({
+      ...message,
+      id: makeId(),
+    }));
+    const session: Session = {
+      id,
+      title: `接管 · ${source.title}`,
+      preview: `从 ${sourceAgent?.name ?? source.agent} 接管，保留 ${copied.length} 条记录`,
+      agent: meta.id,
+      model: meta.defaultModel,
+      time: "刚刚",
+      group: "今天",
+      state: "idle",
+      handoffs: ids,
+      inheritedFrom: source.id,
+    };
+    setSessions((prev) => [session, ...prev]);
+    setMessages((prev) => ({ ...prev, [id]: copied }));
+    setActiveId(id);
+    setAgentId(meta.id);
+    setModel(meta.defaultModel);
+    setHandoff({ open: false, mode: handoff.mode });
+    setNotice(`已把 ${copied.length} 条记录交给 ${meta.name}，可以继续提问了`);
   };
 
   useEffect(() => {
@@ -187,8 +366,9 @@ export default function App() {
         event.preventDefault();
         setCollapsed((value) => !value);
       }
-      if (key === "k") {
+      if (key === "h" && event.shiftKey) {
         event.preventDefault();
+        setHandoff({ open: true, mode: "import" });
       }
     };
     window.addEventListener("keydown", handler);
@@ -210,7 +390,8 @@ export default function App() {
           collapsed={collapsed}
           onToggle={() => setCollapsed((value) => !value)}
           onSelect={selectSession}
-          onNew={newSession}
+          onNew={(id) => newSession(id)}
+          onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
         />
 
         <main className="flex min-w-0 flex-1 flex-col">
@@ -221,15 +402,99 @@ export default function App() {
             contextOpen={contextOpen}
             onModelChange={changeModel}
             onToggleContext={() => setContextOpen((value) => !value)}
+            onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
           />
-          <ChatView messages={activeMessages} pending={busy} agentId={agentId} />
-          <Composer agentId={agentId} model={model} busy={busy} onSend={send} />
+
+          {activeSession.inheritedFrom && (
+            <div className="flex shrink-0 items-center gap-2 border-b border-[#b48cff]/15 bg-[#b48cff]/[0.06] px-5 py-1.5 text-[10px] text-[#d4c4ff]/80">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#b48cff]" />
+              本会话由其他 Agent 接管，历史记录已复制
+              {(activeSession.handoffs?.length ?? 0) > 0 &&
+                `，另带入 ${activeSession.handoffs?.length} 份摘要`}
+              <button
+                type="button"
+                onClick={() => setHandoff({ open: true, mode: "import" })}
+                className="ml-auto text-[10px] text-[#b48cff] underline-offset-2 hover:underline"
+              >
+                再引入其他记录
+              </button>
+            </div>
+          )}
+
+          <ChatView
+            messages={activeMessages}
+            pending={busy}
+            agentId={agentId}
+            onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
+          />
+
+          {quotaBlocked && (
+            <div className="mx-7 mb-2 flex items-center gap-3 rounded-[11px] border border-[#e8c48a]/25 bg-[#e8c48a]/[0.07] px-3 py-2">
+              <span className="text-[11px] leading-relaxed text-[#f0d6a6]">
+                当前执行器额度或速率受限。可以把这轮记录带到另一个 Agent 继续。
+              </span>
+              <button
+                type="button"
+                onClick={() => setHandoff({ open: true, mode: "switch" })}
+                className="ml-auto shrink-0 rounded-[7px] bg-[#e8c48a] px-2.5 py-1 text-[10.5px] font-medium text-[#2a2113] transition hover:bg-[#f2d29c]"
+              >
+                带着记录切换
+              </button>
+            </div>
+          )}
+
+          {(activeSession.handoffs?.length ?? 0) > 0 && (
+            <div className="mx-7 mb-2 flex items-center gap-2 text-[9.5px] text-white/30">
+              <span className="h-1 w-1 rounded-full bg-[#7fd4c1]" />
+              已带入 {activeSession.handoffs?.length} 份其他会话摘要，随每轮请求发送
+              <button
+                type="button"
+                onClick={() => setHandoff({ open: true, mode: "import" })}
+                className="text-white/45 underline-offset-2 hover:text-white/70 hover:underline"
+              >
+                管理
+              </button>
+            </div>
+          )}
+
+          <Composer
+            agentId={agentId}
+            model={model}
+            busy={busy}
+            onSend={send}
+            onCancel={cancel}
+            onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
+          />
         </main>
 
         <div className="hidden h-full xl:block">
-          <ContextPanel open={contextOpen} onClose={() => setContextOpen(false)} />
+          <ContextPanel
+            open={contextOpen}
+            onClose={() => setContextOpen(false)}
+            session={activeSession}
+            messages={activeMessages}
+            sessions={sessions}
+            onRemoveHandoff={removeHandoff}
+          />
         </div>
       </div>
+
+      <HandoffDialog
+        open={handoff.open}
+        mode={handoff.mode}
+        sessions={sessions}
+        messages={messages}
+        currentId={activeId}
+        onClose={() => setHandoff({ open: false, mode: handoff.mode })}
+        onImport={importHandoff}
+        onSwitch={switchAgent}
+      />
+
+      {notice && (
+        <div className="pointer-events-none fixed bottom-5 left-1/2 z-[90] -translate-x-1/2 rounded-[10px] border border-white/[0.1] bg-[#12131c]/90 px-3.5 py-2 text-[11px] text-white/70 shadow-[0_18px_50px_rgba(0,0,0,0.5)] backdrop-blur">
+          {notice}
+        </div>
+      )}
 
       {!isTauri && <TrafficLights />}
     </div>

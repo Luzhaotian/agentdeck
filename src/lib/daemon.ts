@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Message, Session } from "../data";
 
 export type DaemonInfo = {
   port: number;
@@ -9,12 +10,18 @@ export type PromptHandlers = {
   onChunk: (text: string) => void;
   onDone: () => void;
   onError: (message: string) => void;
+  onMeta?: (meta: { model?: string; cwd?: string }) => void;
 };
 
 export type PromptOptions = {
   agent?: string;
   model?: string;
   cwd?: string;
+};
+
+export type Snapshot = {
+  sessions: Session[];
+  messages: Record<string, Message[]>;
 };
 
 let infoPromise: Promise<DaemonInfo | null> | null = null;
@@ -24,6 +31,103 @@ export function getDaemonInfo() {
     infoPromise = invoke<DaemonInfo | null>("daemon_info").catch(() => null);
   }
   return infoPromise;
+}
+
+function waitOpen(socket: WebSocket, timeoutMs = 5000) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("连接 agentd 超时")), timeoutMs);
+    socket.onopen = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    socket.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error("agentd 连接失败"));
+    };
+  });
+}
+
+export async function loadAppState(): Promise<Snapshot | null> {
+  const info = await getDaemonInfo();
+  if (!info) return null;
+  const socket = new WebSocket(
+    `ws://127.0.0.1:${info.port}/ws?token=${encodeURIComponent(info.token)}`,
+  );
+  try {
+    await waitOpen(socket);
+  } catch {
+    socket.close();
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      socket.close();
+      resolve(null);
+    }, 4000);
+
+    socket.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(String(event.data));
+        if (payload.type === "state") {
+          window.clearTimeout(timer);
+          socket.close();
+          const snapshot = payload.snapshot as Snapshot | null;
+          if (
+            snapshot &&
+            Array.isArray(snapshot.sessions) &&
+            snapshot.sessions.length > 0 &&
+            snapshot.messages &&
+            typeof snapshot.messages === "object"
+          ) {
+            resolve(snapshot);
+          } else {
+            resolve(null);
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+
+    socket.send(JSON.stringify({ type: "load" }));
+  });
+}
+
+export async function saveAppState(snapshot: Snapshot): Promise<boolean> {
+  const info = await getDaemonInfo();
+  if (!info) return false;
+  const socket = new WebSocket(
+    `ws://127.0.0.1:${info.port}/ws?token=${encodeURIComponent(info.token)}`,
+  );
+  try {
+    await waitOpen(socket);
+  } catch {
+    socket.close();
+    return false;
+  }
+
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      socket.close();
+      resolve(false);
+    }, 6000);
+
+    socket.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(String(event.data));
+        if (payload.type === "saved") {
+          window.clearTimeout(timer);
+          socket.close();
+          resolve(Boolean(payload.ok));
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+
+    socket.send(JSON.stringify({ type: "save", ...snapshot }));
+  });
 }
 
 /**
@@ -74,7 +178,7 @@ export async function promptDaemon(
   };
 
   socket.onmessage = (event) => {
-    let payload: { type?: string; text?: string; message?: string };
+    let payload: { type?: string; text?: string; message?: string; model?: string; cwd?: string };
     try {
       payload = JSON.parse(String(event.data));
     } catch {
@@ -82,6 +186,8 @@ export async function promptDaemon(
     }
     if (payload.type === "chunk") {
       handlers.onChunk(String(payload.text ?? ""));
+    } else if (payload.type === "meta") {
+      handlers.onMeta?.({ model: payload.model, cwd: payload.cwd });
     } else if (payload.type === "done") {
       if (settled) return;
       settled = true;
@@ -99,8 +205,22 @@ export async function promptDaemon(
   };
 
   return () => {
+    if (settled) return;
     settled = true;
     window.clearTimeout(timeout);
-    socket.close();
+    try {
+      socket.send(JSON.stringify({ type: "cancel" }));
+    } catch {
+      /* socket already closing */
+    }
+    // Give agentd a beat to deliver "done" before tearing the socket down; the
+    // daemon also kills the child when the socket closes.
+    window.setTimeout(() => {
+      try {
+        socket.close();
+      } catch {
+        /* noop */
+      }
+    }, 400);
   };
 }

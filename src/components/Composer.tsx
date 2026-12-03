@@ -1,4 +1,4 @@
-import { ArrowUp, AtSign, Command, Paperclip, Plus } from "lucide-react";
+import { ArrowUp, AtSign, Command, Paperclip, Plus, Square, Waypoints } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
@@ -8,9 +8,11 @@ type Props = {
   model: string;
   busy: boolean;
   onSend: (text: string) => void;
+  onCancel: () => void;
+  onOpenHandoff: () => void;
 };
 
-export function Composer({ agentId, model, busy, onSend }: Props) {
+export function Composer({ agentId, model, busy, onSend, onCancel, onOpenHandoff }: Props) {
   const [value, setValue] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -60,10 +62,11 @@ export function Composer({ agentId, model, busy, onSend }: Props) {
           <div className="mt-1 flex items-center gap-1">
             <button
               type="button"
-              title="添加上下文"
+              title="引入其他 Agent 的上下文"
+              onClick={onOpenHandoff}
               className="flex h-7 w-7 items-center justify-center rounded-[7px] text-white/32 transition hover:bg-white/[0.07] hover:text-white/65"
             >
-              <Plus size={15} />
+              <Waypoints size={14} />
             </button>
             <button
               type="button"
@@ -91,25 +94,24 @@ export function Composer({ agentId, model, busy, onSend }: Props) {
               </span>
               <button
                 type="button"
-                onClick={submit}
-                disabled={!value.trim() || busy}
+                onClick={busy ? onCancel : submit}
+                disabled={!busy && !value.trim()}
+                title={busy ? "停止这一轮" : "发送"}
                 className={cn(
                   "flex h-[28px] w-[28px] items-center justify-center rounded-[8px] transition",
-                  value.trim() && !busy
-                    ? "bg-[#8fa8ff] text-[#101322] shadow-[0_4px_14px_rgba(143,168,255,0.35)] hover:bg-[#a3b7ff]"
-                    : "bg-white/[0.07] text-white/25",
+                  busy
+                    ? "bg-[#f2a0a0]/15 text-[#f2a0a0] hover:bg-[#f2a0a0]/25"
+                    : value.trim()
+                      ? "bg-[#8fa8ff] text-[#101322] shadow-[0_4px_14px_rgba(143,168,255,0.35)] hover:bg-[#a3b7ff]"
+                      : "bg-white/[0.07] text-white/25",
                 )}
               >
-                {busy ? (
-                  <span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-white/25 border-t-white/70" />
-                ) : (
-                  <ArrowUp size={15} strokeWidth={2.4} />
-                )}
+                {busy ? <Square size={11} fill="currentColor" /> : <ArrowUp size={15} strokeWidth={2.4} />}
               </button>
             </div>
           </div>
           <div className="mt-1.5 text-center text-[9px] tracking-[0.01em] text-white/18">
-            AgentDeck 可能会调用本机 CLI 并修改文件 · 切换执行器时保留会话摘要
+            AgentDeck 会调用本机 CLI 并可能修改文件 · 每轮自动携带会话与交接摘要
           </div>
         </div>
       </div>

@@ -36,6 +36,10 @@ export type Session = {
   time: string;
   group: "今天" | "昨天" | "更早";
   state: "running" | "idle";
+  /** Sessions whose transcripts were imported into this one. */
+  handoffs?: string[];
+  /** Session this one was forked from when switching executors. */
+  inheritedFrom?: string;
 };
 
 export type Agent = {
@@ -43,7 +47,14 @@ export type Agent = {
   name: string;
   short: string;
   color: string;
+  /** cli = 本机命令行执行器；api = 通过 API Key 直连 */
+  kind: "cli" | "api";
+  tagline: string;
   models: string[];
+  /** 展示名 -> CLI 的 --model 取值；缺省表示不传，跟随 CLI 自己的默认路由 */
+  cliModels?: Record<string, string>;
+  /** 该组「新建会话」默认选中的模型 */
+  defaultModel: string;
 };
 
 export const agents: Agent[] = [
@@ -52,35 +63,66 @@ export const agents: Agent[] = [
     name: "Claude Code",
     short: "CC",
     color: "#d9a066",
-    models: ["Claude Opus 4.5", "Claude Sonnet 4.5", "Claude Haiku 4.5"],
+    kind: "cli",
+    tagline: "本机 claude CLI",
+    models: ["Claude Sonnet 4.5", "Claude Opus 4.5", "Claude Haiku 4.5"],
+    cliModels: {
+      "Claude Sonnet 4.5": "sonnet",
+      "Claude Opus 4.5": "opus",
+      "Claude Haiku 4.5": "haiku",
+    },
+    defaultModel: "Claude Sonnet 4.5",
   },
   {
     id: "codex",
     name: "Codex",
     short: "CX",
     color: "#8fa8ff",
+    kind: "cli",
+    tagline: "本机 codex CLI",
     models: ["GPT-5.3-Codex", "GPT-5.3"],
+    defaultModel: "GPT-5.3-Codex",
   },
   {
     id: "cursor",
     name: "Cursor Agent",
     short: "CU",
     color: "#9be2c0",
+    kind: "cli",
+    tagline: "本机 cursor-agent",
     models: ["Composer 2", "Claude Sonnet 4.5"],
+    cliModels: { "Composer 2": "composer-2", "Claude Sonnet 4.5": "sonnet-4.5" },
+    defaultModel: "Composer 2",
   },
   {
     id: "qoder",
     name: "Qoder",
     short: "QD",
     color: "#c4a7ff",
+    kind: "cli",
+    tagline: "qoderclicn / ACP",
     models: ["Qwen3.5-Coder-Plus", "Claude Sonnet 4.5"],
+    defaultModel: "Qwen3.5-Coder-Plus",
   },
   {
     id: "opencode",
     name: "OpenCode",
     short: "OC",
     color: "#f2b8b5",
+    kind: "cli",
+    tagline: "opencode acp",
     models: ["DeepSeek V4", "Gemini 3 Pro", "Kimi K2.5"],
+    defaultModel: "DeepSeek V4",
+  },
+  {
+    id: "api",
+    name: "API Key 直连",
+    short: "KEY",
+    color: "#7fd4c1",
+    kind: "api",
+    tagline: "自定义 Base URL + Key",
+    models: ["deepseek-chat", "gpt-5.1", "claude-sonnet-4-5"],
+    defaultModel: "deepseek-chat",
   },
 ];
 
@@ -277,6 +319,66 @@ export const seedMessages: Record<string, Message[]> = {
           status: "running",
           detail:
             "Running 4 tests using 1 worker\n  ✓ oauth callback keeps ?next\n  ✓ login redirects to dashboard\n  …",
+        },
+      ],
+    },
+  ],
+  s2: [
+    {
+      id: "s2m1",
+      role: "user",
+      time: "12 分钟前",
+      blocks: [
+        {
+          kind: "text",
+          text: "侧栏的 WebSocket 断线后会重连风暴，帮我加指数退避和随机抖动，把恢复时间压在 30 秒内。",
+        },
+      ],
+    },
+    {
+      id: "s2m2",
+      role: "assistant",
+      time: "12 分钟前",
+      blocks: [
+        {
+          kind: "text",
+          text: "已改成指数退避 + 全抖动：base 400ms，上限 30s，重连成功后重置计数；同时把 ping 超时从 15s 降到 8s，避免半开连接占位。",
+        },
+        {
+          kind: "diff",
+          file: "src/lib/socket.ts",
+          additions: 23,
+          deletions: 9,
+          lines: [
+            { type: "del", text: "const delay = 1000;" },
+            { type: "add", text: "const delay = Math.min(30000, 400 * 2 ** attempt);" },
+            { type: "add", text: "const jittered = delay * (0.5 + Math.random());" },
+            { type: "ctx", text: "setTimeout(connect, jittered);" },
+          ],
+        },
+      ],
+    },
+  ],
+  s4: [
+    {
+      id: "s4m1",
+      role: "user",
+      time: "昨天",
+      blocks: [
+        {
+          kind: "text",
+          text: "把 Tauri 窗口做成真正的毛玻璃，侧边栏和标题栏都要透出桌面。",
+        },
+      ],
+    },
+    {
+      id: "s4m2",
+      role: "assistant",
+      time: "昨天",
+      blocks: [
+        {
+          kind: "text",
+          text: "已经用 window-vibrancy 给主窗口加 NSVisualEffectView，underWindowBackground + 16px 圆角；页面内只对 chrome 层做 backdrop-blur，避免整页发灰。",
         },
       ],
     },

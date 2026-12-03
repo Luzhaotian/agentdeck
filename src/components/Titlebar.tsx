@@ -1,4 +1,4 @@
-import { ChevronRight, PanelRight, Search, SlidersHorizontal } from "lucide-react";
+import { ChevronRight, PanelRight, Search, SlidersHorizontal, Waypoints } from "lucide-react";
 import type { Session } from "../data";
 import { cn } from "../lib/cn";
 import { ModelPicker } from "./ModelPicker";
@@ -10,6 +10,7 @@ type Props = {
   contextOpen: boolean;
   onModelChange: (agentId: string, model: string) => void;
   onToggleContext: () => void;
+  onOpenHandoff: () => void;
 };
 
 export function Titlebar({
@@ -19,6 +20,7 @@ export function Titlebar({
   contextOpen,
   onModelChange,
   onToggleContext,
+  onOpenHandoff,
 }: Props) {
   return (
     <header
@@ -49,6 +51,15 @@ export function Titlebar({
       </div>
 
       <div className="ml-auto flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenHandoff}
+          title="引入 / 交接上下文 ⇧⌘H"
+          className="no-drag flex h-8 items-center gap-1.5 rounded-[9px] border border-[#b48cff]/20 bg-[#b48cff]/[0.07] px-2 text-[10.5px] text-[#d4c4ff] transition hover:border-[#b48cff]/40 hover:bg-[#b48cff]/[0.13]"
+        >
+          <Waypoints size={13} />
+          交接
+        </button>
         <button
           type="button"
           title="搜索 ⌘K"

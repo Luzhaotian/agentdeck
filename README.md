@@ -2,7 +2,7 @@
 
 A macOS command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands.
 
-> Status: early prototype. The glass UI, the Tauri shell and a Bun sidecar are wired together; prompts stream from a real CLI agent (Claude Code) through the sidecar. Sessions are still in memory, approvals and worktrees are not implemented yet.
+> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, and one conversation can pull in another agent's history as a handoff summary. Approvals, git worktrees and the ACP adapters (Qoder / OpenCode) are still missing.
 
 ## Stack
 
@@ -28,6 +28,15 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - The Rust shell (`src-tauri/src/lib.rs`) starts the sidecar with `AGENTD_PORT=0`, reads the first stdout line for `{ port, token }`, exposes it through the `daemon_info` command, and kills the child on exit.
 - The sidecar watches its parent pid and exits if it gets reparented, so dev rebuilds do not leak orphaned processes.
 - `src/lib/daemon.ts` opens one short-lived WebSocket per prompt; chunks are appended to the assistant message in `src/App.tsx`.
+- The sidecar inherits `AGENTD_CWD` from the shell (`workspace_root()` in `src-tauri/src/lib.rs` walks up to the nearest `package.json`), so agents edit this repo rather than `src-tauri/`.
+
+## Sessions, handoff and cancellation
+
+- **Persistence.** `bun:sqlite` keeps one JSON snapshot (`snapshot` table, row id 1) at `~/Library/Application Support/AgentDeck/agentdeck.db`; override with `AGENTD_DB`. The UI hydrates on boot, then debounces a `save` every 700 ms, so a restart restores sessions, messages and handoff links. Delete the file to get the seed data back.
+- **Grouped sidebar.** Sessions are grouped under their agent (Claude Code, Codex, Cursor Agent, Qoder, OpenCode, API Key) with a count and a per-agent `+`; collapsed mode keeps a badge and a plus per agent.
+- **Handoff.** `交接` (⇧⌘H) opens `src/components/HandoffDialog.tsx`. Import attaches another session's transcript to the current one (`session.handoffs`); switching to another agent clones the messages into a new session and marks it `inheritedFrom`. Both end up in `buildPrompt()` (`src/lib/context.ts`): recent transcript capped at 14k chars, each handoff summary capped at 2.6k, so every turn re-sends the relevant context instead of relying on the CLI's memory.
+- **Cancel.** The stop button sends `{type:"cancel"}` over the socket; the sidecar `SIGTERM`s the child, `SIGKILL`s it 2.5 s later, answers `done{cancelled:true}`, and the UI appends `已停止这一轮执行。` while keeping the partial answer.
+- **Quota guard.** If an agent reports a quota/auth failure, the UI shows a banner with a handoff CTA instead of silently dying.
 
 ## Layout
 
@@ -86,17 +95,24 @@ Signing and notarization are configured through `APPLE_SIGNING_IDENTITY`, `APPLE
 
 | UI agent | Sidecar command | Notes |
 | --- | --- | --- |
-| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages` | Works; picks up whatever model the local Claude Code is configured with |
+| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode acceptEdits` | Works end to end; streams incremental deltas and reports the real model back through `meta` |
 | Cursor Agent | `cursor-agent -p <text> --output-format stream-json --stream-partial-output --workspace <cwd>` | Adapter implemented; this account currently reports “No models available” |
-| Codex / Qoder / OpenCode | — | Not wired yet |
+| Codex | `codex exec --json --skip-git-repo-check <text>` | Adapter parses `item.completed` / `agent_message` |
+| Qoder / OpenCode | — | No `--acp` channel yet; the sidecar returns an explicit error instead of hanging |
+| API Key 直连 | — | Reserved for a custom provider form (Base URL + key) |
 
-The topbar model label is still cosmetic: the sidecar runs the CLI’s configured model and does not pass `--model` until the picker is mapped to real model ids.
+Two gotchas worth knowing:
+
+- The topbar label shows the model the agent reports in its `init` event (`meta`), which is why a session that started as `claude-sonnet-4.5` can display `deepseek-v4-pro` — that is the real model behind the local Claude Code. `--model` is only passed when the reported id exists in the picker's `cliModels` map, so an unknown id simply means "let the CLI decide".
+- `Bun.spawn` must pass `stdin: "ignore"`. The sidecar's stdin is the pipe Tauri hands it, so an inherited stdin makes `claude -p` wait for EOF forever and the turn never finishes.
 
 ## Roadmap
 
 1. ~~Spawn the sidecar from the shell, random port + per-launch token, stream into the UI.~~
-2. Map the model picker to real CLI model ids and show the model reported by the agent’s `init` event.
-3. Real session store (SQLite via `bun:sqlite`), resume and virtual-session handoff on turn boundaries.
-4. Approval bus (`session/request_permission`) and a diff/review pane backed by git worktrees.
-5. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode; Codex JSON mode.
-6. Cancel button + process-group cleanup, then sign, notarize, staple, ship a DMG and a Homebrew cask.
+2. ~~Map the model picker to real CLI model ids and show the model reported by the agent's `init` event.~~
+3. ~~Real session store (SQLite via `bun:sqlite`) and handoff on turn boundaries.~~
+4. ~~Cancel button that kills the child process and keeps the partial answer.~~
+5. Git-backed diff/review pane (the `变更` tab currently renders structured blocks from messages).
+6. Approval bus (`session/request_permission`) and per-run git worktrees.
+7. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.
+8. Sign, notarize, staple, ship a DMG and a Homebrew cask.

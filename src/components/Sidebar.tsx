@@ -9,7 +9,9 @@ import {
   Settings2,
   Sparkles,
 } from "lucide-react";
+import { useMemo, useState } from "react";
 import type { Session } from "../data";
+import { agents } from "../data";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
 
@@ -19,17 +21,46 @@ type Props = {
   collapsed: boolean;
   onToggle: () => void;
   onSelect: (id: string) => void;
-  onNew: () => void;
+  onNew: (agentId: string) => void;
+  onOpenHandoff: () => void;
 };
 
-const groups: Session["group"][] = ["今天", "昨天", "更早"];
+export function Sidebar({
+  sessions,
+  activeId,
+  collapsed,
+  onToggle,
+  onSelect,
+  onNew,
+  onOpenHandoff,
+}: Props) {
+  const [query, setQuery] = useState("");
 
-export function Sidebar({ sessions, activeId, collapsed, onToggle, onSelect, onNew }: Props) {
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) || item.preview.toLowerCase().includes(q),
+    );
+  }, [sessions, query]);
+
+  const byAgent = useMemo(() => {
+    const map = new Map<string, Session[]>();
+    for (const agent of agents) map.set(agent.id, []);
+    for (const session of filtered) {
+      const list = map.get(session.agent) ?? [];
+      list.push(session);
+      map.set(session.agent, list);
+    }
+    return map;
+  }, [filtered]);
+
   return (
     <aside
       className={cn(
         "relative z-20 flex h-full shrink-0 flex-col border-r border-white/[0.055] sidebar-glass transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
-        collapsed ? "w-[72px]" : "w-[254px]",
+        collapsed ? "w-[72px]" : "w-[262px]",
       )}
     >
       <div data-tauri-drag-region className="h-[52px] shrink-0" />
@@ -71,7 +102,7 @@ export function Sidebar({ sessions, activeId, collapsed, onToggle, onSelect, onN
         {collapsed ? (
           <button
             type="button"
-            onClick={onNew}
+            onClick={() => onNew("claude")}
             title="新建会话 ⌘N"
             className="no-drag flex h-9 w-full items-center justify-center rounded-[10px] border border-white/[0.09] bg-white/[0.06] text-white/70 transition hover:bg-white/[0.1] hover:text-white"
           >
@@ -89,38 +120,72 @@ export function Sidebar({ sessions, activeId, collapsed, onToggle, onSelect, onN
               <ChevronDown size={12} className="text-white/25" />
             </button>
 
-            <button
-              type="button"
-              onClick={onNew}
-              className="no-drag mt-2 flex h-[34px] w-full items-center gap-2 rounded-[10px] border border-[#8fa8ff]/20 bg-[#8fa8ff]/[0.11] px-2.5 text-[12px] font-medium text-[#c2d0ff] transition hover:border-[#8fa8ff]/35 hover:bg-[#8fa8ff]/[0.17]"
-            >
-              <Plus size={14} />
-              新建会话
-              <span className="ml-auto rounded border border-white/[0.08] bg-black/20 px-1 py-[1px] text-[9px] font-normal text-white/30">
-                ⌘N
-              </span>
-            </button>
-
-            <div className="mt-2 flex h-[30px] items-center gap-2 rounded-[9px] border border-white/[0.055] bg-black/15 px-2.5 text-white/25">
+            <div className="mt-2 flex h-[30px] items-center gap-2 rounded-[9px] border border-white/[0.055] bg-black/15 px-2.5 text-white/25 focus-within:border-white/[0.12]">
               <Search size={12} />
-              <span className="flex-1 text-[11px]">搜索会话</span>
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索会话"
+                className="min-w-0 flex-1 bg-transparent text-[11px] text-white/70 outline-none placeholder:text-white/25"
+              />
               <span className="rounded border border-white/[0.07] px-1 text-[9px]">⌘K</span>
             </div>
+
+            <button
+              type="button"
+              onClick={onOpenHandoff}
+              className="no-drag mt-2 flex h-[30px] w-full items-center gap-2 rounded-[9px] border border-[#b48cff]/20 bg-[#b48cff]/[0.08] px-2.5 text-[11px] text-[#d4c4ff] transition hover:border-[#b48cff]/35 hover:bg-[#b48cff]/[0.14]"
+            >
+              <Sparkles size={12} />
+              引入其他 Agent 的上下文
+              <span className="ml-auto text-[9px] text-white/30">全局</span>
+            </button>
           </>
         )}
       </div>
 
       <div className={cn("mt-3 flex-1 overflow-y-auto pb-2", collapsed ? "px-2" : "px-2")}>
-        {groups.map((group) => {
-          const items = sessions.filter((item) => item.group === group);
-          if (items.length === 0) return null;
+        {agents.map((agent) => {
+          const items = byAgent.get(agent.id) ?? [];
+          if (query && items.length === 0) return null;
           return (
-            <div key={group} className="mb-3">
-              {!collapsed && (
-                <div className="px-2 pb-1 pt-1 text-[9.5px] font-medium uppercase tracking-[0.13em] text-white/25">
-                  {group}
+            <section key={agent.id} className="mb-2.5">
+              {!collapsed ? (
+                <div className="group/head flex items-center gap-1.5 rounded-[7px] px-1.5 py-1">
+                  <AgentBadge agentId={agent.id} size={16} />
+                  <span className="min-w-0 flex-1 truncate text-[10.5px] font-medium tracking-[0.01em] text-white/45">
+                    {agent.name}
+                  </span>
+                  <span className="text-[9px] tabular-nums text-white/20">{items.length}</span>
+                  <button
+                    type="button"
+                    onClick={() => onNew(agent.id)}
+                    title={`用 ${agent.name} 新建会话`}
+                    className="no-drag flex h-5 w-5 items-center justify-center rounded-[5px] text-white/25 transition hover:bg-white/[0.08] hover:text-white/75"
+                  >
+                    <Plus size={12} />
+                  </button>
+                </div>
+              ) : (
+                <div className="mb-1 flex items-center justify-center gap-1">
+                  <AgentBadge agentId={agent.id} size={18} />
+                  <button
+                    type="button"
+                    onClick={() => onNew(agent.id)}
+                    title={`用 ${agent.name} 新建会话`}
+                    className="no-drag flex h-5 w-5 items-center justify-center rounded-[5px] text-white/20 transition hover:bg-white/[0.08] hover:text-white/70"
+                  >
+                    <Plus size={11} />
+                  </button>
                 </div>
               )}
+
+              {items.length === 0 && !collapsed && !query && (
+                <div className="px-2 py-1.5 text-[9.5px] leading-relaxed text-white/18">
+                  {agent.kind === "api" ? "配置 Key 后可直接调用" : "暂无会话"}
+                </div>
+              )}
+
               <div className="space-y-0.5">
                 {items.map((session) => {
                   const active = session.id === activeId;
@@ -132,11 +197,16 @@ export function Sidebar({ sessions, activeId, collapsed, onToggle, onSelect, onN
                         title={session.title}
                         onClick={() => onSelect(session.id)}
                         className={cn(
-                          "no-drag flex h-9 w-full items-center justify-center rounded-[9px] transition",
+                          "no-drag flex h-8 w-full items-center justify-center rounded-[8px] transition",
                           active ? "bg-white/[0.1]" : "hover:bg-white/[0.05]",
                         )}
                       >
-                        <AgentBadge agentId={session.agent} size={20} />
+                        <span
+                          className={cn(
+                            "h-[5px] w-[5px] rounded-full",
+                            session.state === "running" ? "bg-[#7fd4c1]" : "bg-white/25",
+                          )}
+                        />
                       </button>
                     );
                   }
@@ -146,27 +216,27 @@ export function Sidebar({ sessions, activeId, collapsed, onToggle, onSelect, onN
                       type="button"
                       onClick={() => onSelect(session.id)}
                       className={cn(
-                        "no-drag group relative flex w-full items-start gap-2.5 rounded-[10px] px-2 py-2 text-left transition",
+                        "no-drag group relative flex w-full items-start gap-2 rounded-[10px] px-2 py-2 text-left transition",
                         active
                           ? "bg-white/[0.085] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
                           : "hover:bg-white/[0.04]",
                       )}
                     >
-                      <span className="mt-[6px] flex w-2 shrink-0 justify-center">
+                      <span className="mt-[6px] flex w-1.5 shrink-0 justify-center">
                         <span
                           className={cn(
-                            "h-[6px] w-[6px] rounded-full",
+                            "h-[5px] w-[5px] rounded-full",
                             session.state === "running"
                               ? "bg-[#7fd4c1] shadow-[0_0_8px_rgba(127,212,193,0.7)] pulse-dot"
                               : active
                                 ? "bg-white/45"
-                                : "bg-white/18",
+                                : "bg-white/15",
                           )}
                         />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
-                          <span className="truncate text-[12px] font-medium tracking-[-0.005em] text-white/85">
+                          <span className="truncate text-[11.5px] font-medium tracking-[-0.005em] text-white/85">
                             {session.title}
                           </span>
                           {session.state === "running" && (
@@ -175,21 +245,25 @@ export function Sidebar({ sessions, activeId, collapsed, onToggle, onSelect, onN
                             </span>
                           )}
                         </span>
-                        <span className="mt-[3px] block truncate text-[10.5px] leading-[1.45] text-white/33">
+                        <span className="mt-[3px] block truncate text-[10px] leading-[1.45] text-white/30">
                           {session.preview}
                         </span>
-                        <span className="mt-[5px] flex items-center gap-1.5 text-[9.5px] text-white/26">
-                          <AgentBadge agentId={session.agent} size={13} />
-                          <span className="truncate">{session.model}</span>
-                          <span className="text-white/15">·</span>
+                        <span className="mt-[4px] flex items-center gap-1.5 text-[9px] text-white/22">
+                          <span className="max-w-[120px] truncate">{session.model}</span>
+                          <span className="text-white/12">·</span>
                           <span className="shrink-0">{session.time}</span>
+                          {(session.handoffs?.length ?? 0) > 0 && (
+                            <span className="shrink-0 rounded bg-[#b48cff]/10 px-1 text-[8px] text-[#c4a7ff]">
+                              带 {session.handoffs?.length} 份记录
+                            </span>
+                          )}
                         </span>
                       </span>
                     </button>
                   );
                 })}
               </div>
-            </div>
+            </section>
           );
         })}
       </div>

@@ -18,9 +18,10 @@ type Props = {
   messages: Message[];
   pending: boolean;
   agentId: string;
+  onOpenHandoff: () => void;
 };
 
-export function ChatView({ messages, pending, agentId }: Props) {
+export function ChatView({ messages, pending, agentId, onOpenHandoff }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -41,7 +42,7 @@ export function ChatView({ messages, pending, agentId }: Props) {
         </div>
 
         {messages.length === 0 && !pending ? (
-          <EmptyState agentId={agentId} />
+          <EmptyState agentId={agentId} onOpenHandoff={onOpenHandoff} />
         ) : (
           <div className="space-y-6">
             {messages.map((message) => (
@@ -266,7 +267,7 @@ function PendingRow({ agentId }: { agentId: string }) {
   );
 }
 
-function EmptyState({ agentId }: { agentId: string }) {
+function EmptyState({ agentId, onOpenHandoff }: { agentId: string; onOpenHandoff: () => void }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center pb-16 pt-24 text-center">
       <div className="relative mb-5">
@@ -279,7 +280,15 @@ function EmptyState({ agentId }: { agentId: string }) {
       <p className="mt-1.5 max-w-[340px] text-[12px] leading-relaxed text-white/35">
         描述你要完成的任务，AgentDeck 会把它交给选定的执行器，并在切换时保留上下文。
       </p>
-      <div className="mt-6 grid w-full max-w-[460px] grid-cols-3 gap-2">
+      <button
+        type="button"
+        onClick={onOpenHandoff}
+        className="mt-5 flex items-center gap-1.5 rounded-[9px] border border-[#b48cff]/25 bg-[#b48cff]/[0.08] px-3 py-1.5 text-[11px] text-[#d4c4ff] transition hover:border-[#b48cff]/45 hover:bg-[#b48cff]/[0.14]"
+      >
+        <Sparkles size={12} />
+        从其他 Agent 引入记录，或接管一个旧会话
+      </button>
+      <div className="mt-4 grid w-full max-w-[460px] grid-cols-3 gap-2">
         {[
           ["重构", "抽 hook、拆模块"],
           ["修复", "定位并补测试"],
