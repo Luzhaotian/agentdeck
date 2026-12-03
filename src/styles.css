@@ -81,6 +81,7 @@
   position: relative;
   height: 100%;
   isolation: isolate;
+  overflow: hidden;
 }
 
 .app-bg {
@@ -91,7 +92,7 @@
     radial-gradient(1100px 760px at 12% -12%, rgba(78, 101, 190, 0.5), transparent 62%),
     radial-gradient(900px 640px at 92% -6%, rgba(132, 84, 196, 0.34), transparent 58%),
     radial-gradient(1000px 820px at 52% 112%, rgba(42, 123, 150, 0.22), transparent 62%),
-    linear-gradient(155deg, rgba(13, 14, 22, 0.72), rgba(8, 8, 13, 0.84));
+    linear-gradient(155deg, rgba(13, 14, 22, 0.94), rgba(8, 8, 13, 0.965));
 }
 
 .aurora {
@@ -136,19 +137,19 @@
 }
 
 .sidebar-glass {
-  background: linear-gradient(180deg, rgba(14, 15, 22, 0.46), rgba(10, 10, 16, 0.52));
+  background: linear-gradient(180deg, rgba(14, 15, 22, 0.62), rgba(10, 10, 16, 0.7));
   backdrop-filter: blur(32px) saturate(170%);
   -webkit-backdrop-filter: blur(32px) saturate(170%);
 }
 
 .titlebar-glass {
-  background: rgba(12, 13, 19, 0.28);
+  background: rgba(12, 13, 19, 0.42);
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
 }
 
 .composer-glass {
-  background: linear-gradient(180deg, rgba(38, 40, 52, 0.52), rgba(20, 21, 29, 0.55));
+  background: linear-gradient(180deg, rgba(38, 40, 52, 0.62), rgba(20, 21, 29, 0.68));
   backdrop-filter: blur(30px) saturate(180%);
   -webkit-backdrop-filter: blur(30px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.11);

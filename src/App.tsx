@@ -6,6 +6,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
 import type { Message, Session } from "./data";
 import { seedMessages, seedSessions } from "./data";
+import { promptDaemon } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -74,6 +75,29 @@ export default function App() {
     );
   };
 
+  const finishTurn = (targetId: string) => {
+    setPending((prev) => ({ ...prev, [targetId]: false }));
+    setSessions((prev) =>
+      prev.map((item) => (item.id === targetId ? { ...item, state: "idle" } : item)),
+    );
+  };
+
+  const runMock = (targetId: string, text: string) => {
+    window.setTimeout(() => {
+      const assistantMessage: Message = {
+        id: makeId(),
+        role: "assistant",
+        time: nowTime(),
+        blocks: [{ kind: "text", text: replyFor(text) }],
+      };
+      setMessages((prev) => ({
+        ...prev,
+        [targetId]: [...(prev[targetId] ?? []), assistantMessage],
+      }));
+      finishTurn(targetId);
+    }, 1300);
+  };
+
   const send = (text: string) => {
     if (busy) return;
     const targetId = activeId;
@@ -102,22 +126,53 @@ export default function App() {
       ),
     );
 
-    window.setTimeout(() => {
-      const assistantMessage: Message = {
-        id: makeId(),
-        role: "assistant",
-        time: nowTime(),
-        blocks: [{ kind: "text", text: replyFor(text) }],
-      };
+    if (!isTauri) {
+      runMock(targetId, text);
+      return;
+    }
+
+    const assistantId = makeId();
+    setMessages((prev) => ({
+      ...prev,
+      [targetId]: [
+        ...(prev[targetId] ?? []),
+        {
+          id: assistantId,
+          role: "assistant",
+          time: nowTime(),
+          blocks: [{ kind: "text", text: "" }],
+        },
+      ],
+    }));
+
+    const updateAssistant = (next: (current: string) => string) => {
       setMessages((prev) => ({
         ...prev,
-        [targetId]: [...(prev[targetId] ?? []), assistantMessage],
+        [targetId]: (prev[targetId] ?? []).map((message) => {
+          if (message.id !== assistantId) return message;
+          const block = message.blocks[0];
+          const current = block && block.kind === "text" ? block.text : "";
+          return { ...message, blocks: [{ kind: "text", text: next(current) }] };
+        }),
       }));
-      setPending((prev) => ({ ...prev, [targetId]: false }));
-      setSessions((prev) =>
-        prev.map((item) => (item.id === targetId ? { ...item, state: "idle" } : item)),
+    };
+
+    promptDaemon(text, {
+      onChunk: (chunk) => updateAssistant((current) => current + chunk),
+      onDone: () => finishTurn(targetId),
+      onError: (message) => {
+        updateAssistant((current) =>
+          (current ? current + "\n\n" : "") + "⚠️ " + message,
+        );
+        finishTurn(targetId);
+      },
+    }, { agent: agentId }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      updateAssistant((current) =>
+        (current ? current + "\n\n" : "") + "⚠️ " + message,
       );
-    }, 1300);
+      finishTurn(targetId);
+    });
   };
 
   useEffect(() => {

@@ -108,10 +108,9 @@ export function Composer({ agentId, model, busy, onSend }: Props) {
               </button>
             </div>
           </div>
-        </div>
-
-        <div className="mt-2 text-center text-[9px] tracking-[0.01em] text-white/18">
-          AgentDeck 可能会调用本机 CLI 并修改文件 · 切换执行器时保留会话摘要
+          <div className="mt-1.5 text-center text-[9px] tracking-[0.01em] text-white/18">
+            AgentDeck 可能会调用本机 CLI 并修改文件 · 切换执行器时保留会话摘要
+          </div>
         </div>
       </div>
     </div>
