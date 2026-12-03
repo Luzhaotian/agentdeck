@@ -81,7 +81,7 @@ export function ContextPanel({
             onRemoveHandoff={onRemoveHandoff}
           />
         )}
-        {tab === "changes" && <ChangesTab messages={messages} />}
+        {tab === "changes" && <ChangesTab messages={messages} active />}
         {tab === "plan" && <PlanTab messages={messages} />}
       </div>
     </aside>
@@ -190,7 +190,7 @@ function repoNotice(state: GitState | null, loading: boolean) {
   return "agentd 的工作目录不是 git 仓库" + detail + "，只能显示会话里的结构化变更。";
 }
 
-function ChangesTab({ messages }: { messages: Message[] }) {
+function ChangesTab({ messages, active = false }: { messages: Message[]; active?: boolean }) {
   const diffs = useMemo(
     () =>
       messages.flatMap((message) =>
@@ -222,6 +222,15 @@ function ChangesTab({ messages }: { messages: Message[] }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Keep the panel in sync with the workspace while it is visible: a turn that
+  // just ended already changed files on disk, and the footer's git status would
+  // otherwise drift from what this tab shows.
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => void refresh(), 8000);
+    return () => window.clearInterval(timer);
+  }, [active, refresh]);
 
   useEffect(() => {
     if (!selected) {

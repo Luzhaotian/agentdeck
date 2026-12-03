@@ -45,6 +45,7 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - `gitDiff()` returns `git diff HEAD -- <path>` for tracked files and `git diff --no-index /dev/null <path>` for new ones, truncated at 80k chars.
 - The pane (first block of `src/components/ContextPanel.tsx`) shows branch, `N 个文件 · +x −y`, ↑ahead/↓behind, one row per file, and on click the colored unified patch. The composer footer now reads the same source instead of the old hardcoded `2 files changed`.
 - Click handlers are ordinary `onClick`; synthetic pointer clicks coming from automation sometimes miss inside the scrolling pane, so tests drive the rows through the accessibility tree (`AXButton "M src/App.tsx +19 −2"`).
+- Freshness: the app polls `git-state` every 15s while the session is idle to keep the composer footer honest, and the open pane re-reads every 8s so a turn that just wrote files shows up without pressing refresh. When the tree is clean the pane hides the `0 个文件` summary and says so explicitly.
 
 ## Layout
 
