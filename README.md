@@ -80,6 +80,30 @@ A session can be pinched off into its own git worktree so a risky turn never tou
 
 The switch is deliberately not persisted: a fresh launch is always back to edits-only, because this is the one setting that lets an agent run arbitrary commands, and it should never be inherited silently from a previous window. When the ACP adapters land, this switch is what the real approval bus (`session/request_permission`) will replace.
 
+## ACP agents (Qoder / OpenCode)
+
+`daemon/src/acp.ts` is a small Agent Client Protocol client: JSON-RPC 2.0 over stdio, one object per line.
+
+```
+initialize            -> protocolVersion, agentCapabilities, agentInfo
+session/new {cwd}     -> sessionId
+session/prompt {sessionId, prompt:[{type:"text",text}]} -> {stopReason}
+session/update        <- agent_message_chunk / tool_call (streamed into the chat)
+session/request_permission <- answered here; this is the hook the approval bus will replace
+session/cancel        -> stop the turn
+```
+
+Because `session/request_permission` is a real request/response, ACP agents are the first place where an approval decision actually reaches the CLI mid-turn. Until there is an approval UI, the composer's 自动批准 switch is what answers it: on → the first `allow_*` option, off → `cancelled` plus an inline note in the chat saying the request was refused.
+
+A daemon turn always starts a fresh agent process and a fresh `session/new`, then sends the composed prompt (session transcript + handoffs + input). That keeps behaviour identical to the CLI adapters, at the cost of not reusing the agent's own session memory yet; `session/load` is the follow-up.
+
+Verified without Qoder/OpenCode installed:
+
+- `scripts/mock-acp-agent.ts` implements just enough of the server side (`session/update` chunks, a permission request, `session/cancel`).
+- `bun scripts/acp-selfcheck.ts` drives it through the real client: approval granted → `end_turn` + `权限已允许`; approval refused → `refusal` + `权限被拒绝`.
+- The sidecar accepts `AGENTD_BIN_<AGENT>` as a test hook (`AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`), so the whole app can run an ACP turn even when the CLI is missing.
+- Turn-level checks: with 自动批准 on the turn streams chunks and ends `stopReason=end_turn`; with it off it ends `refusal`; cancelling a slow turn returns `done{cancelled:true}` and leaves no agent process behind.
+
 ## Layout
 
 ```
@@ -176,7 +200,8 @@ Adapter failures are translated instead of dumping raw CLI noise: `explainError(
 | Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode acceptEdits` (or `--dangerously-skip-permissions` when 自动批准 is on) | Works end to end; streams incremental deltas and reports the real model back through `meta` |
 | Cursor Agent | `cursor-agent -p <text> --output-format stream-json --stream-partial-output --workspace <cwd>` | Adapter implemented; this account currently reports “No models available” |
 | Codex | `codex exec --json --skip-git-repo-check <text>` | Adapter parses `item.completed` / `agent_message`; the CLI is installed here but logged out, so the UI marks it 未登录 and a turn returns the 401 hint |
-| Qoder / OpenCode | — | No `--acp` channel yet; the sidecar returns an explicit error instead of hanging |
+| Qoder | `qoderclicn --acp` (ACP over stdio) | Real ACP client: handshake, streamed `session/update` chunks, permission requests answered from the 自动批准 switch |
+| OpenCode | `opencode acp` (ACP over stdio) | Same ACP client. Neither CLI is installed on this machine, so both are verified against the mock agent in `scripts/mock-acp-agent.ts` |
 | API Key 直连 | — | Removed from the sidebar; reserved for a custom provider form (Base URL + key) |
 
 Two gotchas worth knowing:

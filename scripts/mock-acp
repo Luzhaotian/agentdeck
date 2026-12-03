@@ -1,0 +1,4 @@
+#!/bin/sh
+# Wrapper so the daemon can spawn the mock ACP agent exactly like a real CLI.
+# Used by scripts/verify-acp.md and the AGENTD_BIN_* test hook.
+exec bun "$(dirname "$0")/mock-acp-agent.ts" "$@"

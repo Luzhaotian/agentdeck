@@ -3,9 +3,13 @@ import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 
+import { AcpClient } from "./acp";
+
 type SocketData = {
   authed: boolean;
   child?: ReturnType<typeof Bun.spawn>;
+  /** Set while an ACP conversation owns this socket. */
+  acp?: AcpClient;
   cancelled?: boolean;
 };
 
@@ -263,9 +267,8 @@ function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; la
   }
 
   if (agent === "qoder" || agent === "opencode") {
-    throw new Error(
-      `${agent} 需要 ACP 适配器，本机还没有安装对应 CLI。装好后在 agentd 里启用 ACP 通道即可。`,
-    );
+    // Reached only when the ACP branch above could not resolve a binary.
+    throw new Error(`${agent} 走 ACP 通道，但没有找到对应的 CLI。`);
   }
 
   throw new Error(`未知执行器：${agent}`);
@@ -476,9 +479,17 @@ const AGENT_PROBES: {
   { id: "claude", name: "Claude Code", binary: "claude", wired: true, tested: true },
   { id: "codex", name: "Codex", binary: "codex", wired: true, tested: false, authArgs: ["login", "status"] },
   { id: "cursor", name: "Cursor Agent", binary: "cursor-agent", wired: true, tested: false },
-  { id: "qoder", name: "Qoder", binary: "qoderclicn", alternate: "qoder", wired: false, tested: false },
-  { id: "opencode", name: "OpenCode", binary: "opencode", wired: false, tested: false },
+  { id: "qoder", name: "Qoder", binary: "qoderclicn", alternate: "qoder", wired: true, tested: false },
+  { id: "opencode", name: "OpenCode", binary: "opencode", wired: true, tested: false },
 ];
+
+// Agents that speak ACP instead of one-shot CLI flags. The daemon starts the
+// binary, handshakes over stdio and drives a turn with session/prompt, so a
+// permission request can be answered instead of silently refused.
+const ACP_AGENTS: Record<string, { bin: string; args: string[]; label: string }> = {
+  qoder: { bin: "qoderclicn", args: ["--acp"], label: "Qoder (ACP)" },
+  opencode: { bin: "opencode", args: ["acp"], label: "OpenCode (ACP)" },
+};
 
 function readVersion(binaryPath: string) {
   try {
@@ -518,8 +529,12 @@ function readAuth(binaryPath: string, authArgs?: string[]): "ok" | "missing" | "
 
 function detectAgents() {
   const agents: DetectedAgent[] = AGENT_PROBES.map((probe) => {
+    // Test hook: AGENTD_BIN_OPENCODE=/path/to/fake lets a mock ACP agent stand
+    // in for a CLI that is not installed on this machine.
+    const override = process.env[`AGENTD_BIN_${probe.id.toUpperCase()}`]?.trim();
     const resolved =
-      resolveBinary(probe.binary) ??
+      override ||
+      resolveBinary(probe.binary) ||
       (probe.alternate ? resolveBinary(probe.alternate) : null);
     if (!resolved) {
       return {
@@ -717,6 +732,14 @@ const server = Bun.serve<SocketData>({
       }
 
       if (payload.type === "cancel") {
+        if (ws.data.acp) {
+          const acp = ws.data.acp;
+          ws.data.acp = undefined;
+          ws.data.cancelled = true;
+          void acp.cancel().finally(() => acp.kill());
+          send(ws, { type: "done", cancelled: true });
+          return;
+        }
         const child = ws.data.child;
         ws.data.child = undefined;
         ws.data.cancelled = true;
@@ -749,6 +772,69 @@ const server = Bun.serve<SocketData>({
       // A session pinned to a worktree runs there; otherwise the workspace root.
       const cwd = sessionCwd(payload.cwd, (payload as { worktree?: string }).worktree);
       ws.data.cancelled = false;
+
+      const acpSpec = ACP_AGENTS[(payload.agent ?? "").toLowerCase()];
+      if (acpSpec) {
+        const override = process.env[`AGENTD_BIN_${(payload.agent ?? "").toUpperCase()}`]?.trim();
+        const bin = override || resolveBinary(acpSpec.bin);
+        if (!bin) {
+          send(ws, {
+            type: "error",
+            message: `没有找到 ${acpSpec.bin}。装好之后它通过 ACP 接入，不需要额外的适配代码。`,
+          });
+          return;
+        }
+
+        send(ws, { type: "started", agent: acpSpec.label, cwd });
+        let streamed = false;
+        const client = AcpClient.start(bin, acpSpec.args, cwd, {
+          onText: (text) => {
+            streamed = true;
+            send(ws, { type: "chunk", text });
+          },
+          onMeta: (info) => {
+            if (info.model) send(ws, { type: "meta", model: info.model, cwd });
+          },
+          onTool: (title) => {
+            streamed = true;
+            send(ws, { type: "chunk", text: `\n\n· 工具调用：${title}\n` });
+          },
+          onPermission: async (request) => {
+            if (!payload.autoApprove) {
+              send(ws, {
+                type: "chunk",
+                text: `\n\n⚠️ ${request.title}：自动批准未开启，这一条按拒绝处理。\n`,
+              });
+              return null;
+            }
+            const allow =
+              request.options.find((option) => option.kind?.startsWith("allow")) ?? request.options[0];
+            send(ws, { type: "chunk", text: `\n\n✓ 自动批准：${request.title}\n` });
+            return allow?.optionId ?? null;
+          },
+        });
+        ws.data.acp = client;
+
+        try {
+          await client.handshake(cwd);
+          const stop = await client.prompt(String(payload.text ?? ""));
+          if (ws.data.cancelled) return;
+          if (!streamed) {
+            send(ws, { type: "error", message: `${acpSpec.label} 没有返回文本（stopReason=${stop}）` });
+          } else {
+            send(ws, { type: "done", stopReason: stop });
+          }
+        } catch (error) {
+          if (!ws.data.cancelled) {
+            send(ws, { type: "error", message: error instanceof Error ? error.message : String(error) });
+          }
+        } finally {
+          if (ws.data.acp === client) ws.data.acp = undefined;
+          client.kill();
+        }
+        return;
+      }
+
       let command: { args: string[]; label: string };
       try {
         command = buildCommand(payload, cwd);
@@ -890,6 +976,8 @@ const server = Bun.serve<SocketData>({
     close(ws) {
       ws.data.child?.kill();
       ws.data.child = undefined;
+      ws.data.acp?.kill();
+      ws.data.acp = undefined;
     },
   },
 });

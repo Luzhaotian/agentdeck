@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "daemon:dev": "bun run daemon/src/index.ts",
-    "daemon:build": "bash scripts/build-sidecar.sh"
+    "daemon:build": "bash scripts/build-sidecar.sh",
+    "acp:selfcheck": "bun scripts/acp-selfcheck.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
