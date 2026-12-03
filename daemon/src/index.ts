@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { homedir, hostname, userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
 
 type SocketData = {
   authed: boolean;
@@ -79,6 +79,21 @@ function saveSnapshot(snapshot: Snapshot) {
 
 function send(ws: Bun.ServerWebSocket<SocketData>, payload: unknown) {
   ws.send(JSON.stringify(payload));
+}
+
+/** Turns raw CLI stderr/JSON errors into something actionable. */
+function explainError(raw: string, label: string) {
+  const text = String(raw ?? "").trim();
+  // Codex prints this whenever stdin is not a TTY; it is harmless noise.
+  const cleaned = text
+    .split("\n")
+    .filter((line) => !/Reading additional input from stdin/i.test(line))
+    .join("\n")
+    .trim();
+  if (/401|Unauthorized|Missing bearer/i.test(cleaned)) {
+    return `${label} 未通过鉴权（401）。先在终端运行对应的 login 命令（如 \`codex login\`）再试。`;
+  }
+  return cleaned.slice(-500) || "执行器没有返回文本";
 }
 
 function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; label: string } {
@@ -263,6 +278,137 @@ function gitDiff(cwd: string, path: string) {
   };
 }
 
+/* ------------------------------------------------------- executor detection */
+
+type DetectedAgent = {
+  id: string;
+  name: string;
+  binary: string;
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  /** agentd has a working adapter for this executor. */
+  wired: boolean;
+  /** adapter was verified end to end against a live CLI. */
+  tested: boolean;
+  /** Whether the CLI itself is authenticated; "unknown" means it has no probe. */
+  auth: "ok" | "missing" | "unknown";
+  note?: string;
+};
+
+const AGENT_PROBES: {
+  id: string;
+  name: string;
+  binary: string;
+  alternate?: string;
+  wired: boolean;
+  tested: boolean;
+  /** Args that report login state without opening a browser. */
+  authArgs?: string[];
+}[] = [
+  { id: "claude", name: "Claude Code", binary: "claude", wired: true, tested: true },
+  { id: "codex", name: "Codex", binary: "codex", wired: true, tested: false, authArgs: ["login", "status"] },
+  { id: "cursor", name: "Cursor Agent", binary: "cursor-agent", wired: true, tested: false },
+  { id: "qoder", name: "Qoder", binary: "qoderclicn", alternate: "qoder", wired: false, tested: false },
+  { id: "opencode", name: "OpenCode", binary: "opencode", wired: false, tested: false },
+];
+
+function readVersion(binaryPath: string) {
+  try {
+    const proc = Bun.spawnSync({
+      cmd: [binaryPath, "--version"],
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 4000,
+    });
+    const text = (proc.stdout?.toString() || proc.stderr?.toString() || "").trim();
+    const first = text.split("\n")[0]?.trim() ?? "";
+    return first ? first.slice(0, 80) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readAuth(binaryPath: string, authArgs?: string[]): "ok" | "missing" | "unknown" {
+  if (!authArgs) return "unknown";
+  try {
+    const proc = Bun.spawnSync({
+      cmd: [binaryPath, ...authArgs],
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 4000,
+    });
+    const text = (proc.stdout?.toString() || "") + (proc.stderr?.toString() || "");
+    if (/not logged in|unauthenticated|not signed in/i.test(text)) return "missing";
+    if (/logged in|authenticated|signed in/i.test(text)) return "ok";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function detectAgents() {
+  const agents: DetectedAgent[] = AGENT_PROBES.map((probe) => {
+    const resolved =
+      Bun.which(probe.binary) ??
+      (probe.alternate ? Bun.which(probe.alternate) : null);
+    if (!resolved) {
+      return {
+        id: probe.id,
+        name: probe.name,
+        binary: probe.binary,
+        found: false,
+        path: null,
+        version: null,
+        wired: probe.wired,
+        tested: probe.tested,
+        auth: "unknown" as const,
+      };
+    }
+    return {
+      id: probe.id,
+      name: probe.name,
+      binary: probe.binary,
+      found: true,
+      path: resolved,
+      version: readVersion(resolved),
+      wired: probe.wired,
+      tested: probe.tested,
+      auth: readAuth(resolved, probe.authArgs),
+      note: probe.wired ? undefined : "ACP 适配器未接入",
+    };
+  });
+  return {
+    agents,
+    env: {
+      user: (() => {
+        try {
+          return userInfo().username;
+        } catch {
+          return process.env.USER ?? "you";
+        }
+      })(),
+      host: hostname(),
+      workspace,
+      workspaceName: basename(workspace),
+      cwd: workspace,
+      version: "0.3.0",
+    },
+  };
+}
+
+let agentCache: { at: number; value: ReturnType<typeof detectAgents> } | null = null;
+
+function detectAgentsCached() {
+  const now = Date.now();
+  if (agentCache && now - agentCache.at < 5000) return agentCache.value;
+  const value = detectAgents();
+  agentCache = { at: now, value };
+  return value;
+}
+
 const server = Bun.serve<SocketData>({
   hostname: "127.0.0.1",
   port,
@@ -287,6 +433,10 @@ const server = Bun.serve<SocketData>({
     if (url.pathname === "/git") {
       const cwd = url.searchParams.get("cwd")?.trim() || workspace;
       return Response.json(gitState(cwd));
+    }
+
+    if (url.pathname === "/agents") {
+      return Response.json(detectAgentsCached());
     }
 
     if (url.pathname === "/git/diff") {
@@ -331,6 +481,20 @@ const server = Bun.serve<SocketData>({
           send(ws, {
             type: "save-error",
             message: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
+      if (payload.type === "agents") {
+        try {
+          send(ws, { type: "agents", ...detectAgentsCached() });
+        } catch (error) {
+          send(ws, {
+            type: "agents",
+            agents: [],
+            env: null,
+            error: error instanceof Error ? error.message : String(error),
           });
         }
         return;
@@ -427,6 +591,7 @@ const server = Bun.serve<SocketData>({
       let buffer = "";
       let streamedText = false;
       let fallbackText = "";
+      let lastError = "";
       const decoder = new TextDecoder();
 
       const handleLine = (line: string) => {
@@ -477,8 +642,18 @@ const server = Bun.serve<SocketData>({
           return;
         }
 
+        // Codex CLI surfaces upstream failures as JSON events, not stderr.
+        if (event.type === "error" && event.message) {
+          lastError = String(event.message);
+          return;
+        }
+        if (event.type === "turn.failed") {
+          lastError = String(event.error?.message ?? lastError ?? "执行器返回错误");
+          return;
+        }
+
         if (event.type === "result" && event.is_error) {
-          send(ws, { type: "error", message: String(event.result ?? "执行器返回错误") });
+          lastError = String(event.result ?? "执行器返回错误");
         }
       };
 
@@ -502,10 +677,7 @@ const server = Bun.serve<SocketData>({
 
         if (ws.data.cancelled) return;
         if (!streamedText) {
-          send(ws, {
-            type: "error",
-            message: stderr.trim().slice(-500) || "执行器没有返回文本",
-          });
+          send(ws, { type: "error", message: explainError(lastError || stderr, command.label) });
         } else {
           send(ws, { type: "done", exitCode: proc.exitCode });
         }

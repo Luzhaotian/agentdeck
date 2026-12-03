@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/ChatView";
 import { Composer } from "./components/Composer";
 import { ContextPanel } from "./components/ContextPanel";
 import { HandoffDialog, type HandoffMode } from "./components/HandoffDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
-import type { Message, Session } from "./data";
-import { agents, seedMessages, seedSessions } from "./data";
+import type { Agent, Message, Session } from "./data";
+import { agents } from "./data";
 import { buildPrompt, isQuotaError, messageText } from "./lib/context";
-import { loadAppState, loadGitState, promptDaemon, saveAppState } from "./lib/daemon";
+import type { DetectedAgent, EnvInfo } from "./lib/daemon";
+import { loadAgents, loadAppState, loadGitState, promptDaemon, saveAppState } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -26,8 +27,8 @@ function replyFor(text: string): string {
 
 const fallbackSession: Session = {
   id: "boot",
-  title: "未命名会话",
-  preview: "选择一个执行器开始",
+  title: "还没有会话",
+  preview: "从左侧选一个执行器开始",
   agent: "claude",
   model: "Claude Sonnet 4.5",
   time: "刚刚",
@@ -35,10 +36,25 @@ const fallbackSession: Session = {
   state: "idle",
 };
 
+function buildSession(meta: Agent): Session {
+  return {
+    id: "s" + Date.now() + Math.random().toString(16).slice(2, 6),
+    title: "未命名会话",
+    preview: meta.tagline,
+    agent: meta.id,
+    model: meta.defaultModel,
+    time: "刚刚",
+    group: "今天",
+    state: "idle",
+  };
+}
+
 export default function App() {
-  const [sessions, setSessions] = useState<Session[]>(seedSessions);
-  const [activeId, setActiveId] = useState("s1");
-  const [messages, setMessages] = useState<Record<string, Message[]>>(seedMessages);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [activeId, setActiveId] = useState("");
+  const [messages, setMessages] = useState<Record<string, Message[]>>({});
+  const [detection, setDetection] = useState<Record<string, DetectedAgent> | null>(null);
+  const [env, setEnv] = useState<EnvInfo | null>(null);
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [collapsed, setCollapsed] = useState(false);
   const [contextOpen, setContextOpen] = useState(true);
@@ -64,6 +80,23 @@ export default function App() {
   const busy = pending[activeId] ?? false;
   const quotaBlocked = quota[activeId] ?? false;
 
+  const refreshDetection = useCallback(() => {
+    if (!isTauri) return;
+    void loadAgents().then((result) => {
+      if (!result) return;
+      const map: Record<string, DetectedAgent> = {};
+      for (const agent of result.agents) map[agent.id] = agent;
+      setDetection(map);
+      if (result.env) setEnv(result.env);
+    });
+  }, []);
+
+  useEffect(() => {
+    refreshDetection();
+    const timer = window.setInterval(refreshDetection, 60000);
+    return () => window.clearInterval(timer);
+  }, [refreshDetection]);
+
   /* ---------------------------------------------------------------- hydrate */
   useEffect(() => {
     if (!isTauri) return;
@@ -71,9 +104,17 @@ export default function App() {
     void loadAppState().then((snapshot) => {
       if (cancelled) return;
       if (snapshot) {
-        setSessions(snapshot.sessions);
-        setMessages(snapshot.messages);
-        const first = snapshot.sessions[0];
+        // Older builds shipped s1..s6 as demo sessions; they were never real
+        // CLI runs, so drop them (and their transcripts) on load.
+        const isDemo = (id: string) => /^s[1-6]$/.test(id);
+        const realSessions = snapshot.sessions.filter((item) => !isDemo(item.id));
+        const realMessages: Record<string, Message[]> = {};
+        for (const [key, value] of Object.entries(snapshot.messages)) {
+          if (!isDemo(key)) realMessages[key] = value;
+        }
+        setSessions(realSessions);
+        setMessages(realMessages);
+        const first = realSessions[0];
         if (first) {
           setActiveId(first.id);
           setAgentId(first.agent);
@@ -116,19 +157,22 @@ export default function App() {
     }
   };
 
+  const usableAgent = (id?: string) => {
+    if (id) {
+      const found = agents.find((item) => item.id === id);
+      if (found) return found;
+    }
+    return (
+      agents.find((item) => detection?.[item.id]?.wired) ??
+      agents.find((item) => detection?.[item.id]?.found) ??
+      agents[0]
+    );
+  };
+
   const newSession = (nextAgent = agentId) => {
-    const meta = agents.find((item) => item.id === nextAgent) ?? agents[0];
-    const id = "s" + Date.now();
-    const session: Session = {
-      id,
-      title: "未命名会话",
-      preview: meta.tagline,
-      agent: meta.id,
-      model: meta.defaultModel,
-      time: "刚刚",
-      group: "今天",
-      state: "idle",
-    };
+    const meta = usableAgent(nextAgent);
+    const session = buildSession(meta);
+    const id = session.id;
     setSessions((prev) => [session, ...prev]);
     setMessages((prev) => ({ ...prev, [id]: [] }));
     setActiveId(id);
@@ -173,8 +217,18 @@ export default function App() {
 
   const send = (text: string) => {
     if (busy) return;
-    const targetId = activeId;
-    const targetSession = sessions.find((item) => item.id === targetId) ?? activeSession;
+    let targetId = activeId;
+    let targetSession = sessions.find((item) => item.id === targetId);
+    if (!targetSession) {
+      // Nothing selected yet: the first message starts a session with a real CLI.
+      const meta = usableAgent();
+      targetSession = buildSession(meta);
+      targetId = targetSession.id;
+      setSessions((prev) => [targetSession as Session, ...prev]);
+      setActiveId(targetId);
+      setAgentId(meta.id);
+      setModel(meta.defaultModel);
+    }
     const userMessage: Message = {
       id: makeId(),
       role: "user",
@@ -328,24 +382,19 @@ export default function App() {
   const switchAgent = (nextAgent: string, ids: string[]) => {
     const source = activeSession;
     const sourceAgent = agents.find((item) => item.id === source.agent);
-    const meta = agents.find((item) => item.id === nextAgent) ?? agents[0];
-    const id = "s" + Date.now();
+    const meta = usableAgent(nextAgent);
     const copied = (messages[source.id] ?? []).map((message) => ({
       ...message,
       id: makeId(),
     }));
     const session: Session = {
-      id,
+      ...buildSession(meta),
       title: `接管 · ${source.title}`,
       preview: `从 ${sourceAgent?.name ?? source.agent} 接管，保留 ${copied.length} 条记录`,
-      agent: meta.id,
-      model: meta.defaultModel,
-      time: "刚刚",
-      group: "今天",
-      state: "idle",
       handoffs: ids,
       inheritedFrom: source.id,
     };
+    const id = session.id;
     setSessions((prev) => [session, ...prev]);
     setMessages((prev) => ({ ...prev, [id]: copied }));
     setActiveId(id);
@@ -406,6 +455,9 @@ export default function App() {
           sessions={sessions}
           activeId={activeId}
           collapsed={collapsed}
+          detection={detection}
+          env={env}
+          branch={git?.branch ?? null}
           onToggle={() => setCollapsed((value) => !value)}
           onSelect={selectSession}
           onNew={(id) => newSession(id)}
@@ -436,6 +488,16 @@ export default function App() {
               >
                 再引入其他记录
               </button>
+            </div>
+          )}
+
+          {sessions.length === 0 && (
+            <div className="mx-7 mt-1 flex items-center gap-2.5 rounded-[11px] border border-[#7fd4c1]/18 bg-[#7fd4c1]/[0.06] px-3 py-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#7fd4c1]" />
+              <span className="text-[11px] leading-relaxed text-[#a8e6d8]/90">
+                本机检测到 {Object.values(detection ?? {}).filter((a) => a.found).length} 个执行器。
+                在左侧点执行器旁的 + 新建会话，直接发第一句话也行。
+              </span>
             </div>
           )}
 

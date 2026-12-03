@@ -50,6 +50,37 @@ export type GitDiff = {
   error?: string;
 };
 
+export type DetectedAgent = {
+  id: string;
+  name: string;
+  binary: string;
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  /** agentd has an adapter for this executor. */
+  wired: boolean;
+  /** adapter was verified end to end against a live CLI. */
+  tested: boolean;
+  /** Whether the CLI itself is logged in; "unknown" means no probe exists. */
+  auth: "ok" | "missing" | "unknown";
+  note?: string;
+};
+
+export type EnvInfo = {
+  user: string;
+  host: string;
+  workspace: string;
+  workspaceName: string;
+  cwd: string;
+  version: string;
+};
+
+export type AgentDetection = {
+  agents: DetectedAgent[];
+  env: EnvInfo | null;
+  error?: string;
+};
+
 let infoPromise: Promise<DaemonInfo | null> | null = null;
 
 export function getDaemonInfo() {
@@ -188,6 +219,12 @@ function wsRequest<T>(payload: unknown, expect: string, timeoutMs = 4000): Promi
       socket.onerror = () => finish(null);
     });
   });
+}
+
+/** Asks agentd which agent CLIs are actually installed on this machine. */
+export async function loadAgents(): Promise<AgentDetection | null> {
+  const reply = await wsRequest<AgentDetection>({ type: "agents" }, "agents", 8000);
+  return reply ?? null;
 }
 
 /** Reads the working tree state of the daemon's workspace from git. */

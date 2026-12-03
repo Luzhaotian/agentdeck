@@ -8,27 +8,41 @@ import {
   Search,
   Settings2,
   Sparkles,
+  TerminalSquare,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Session } from "../data";
 import { agents } from "../data";
 import { cn } from "../lib/cn";
+import type { DetectedAgent, EnvInfo } from "../lib/daemon";
 import { AgentBadge } from "./AgentBadge";
 
 type Props = {
   sessions: Session[];
   activeId: string;
   collapsed: boolean;
+  /** Real CLI detection from agentd; null while loading / when it is offline. */
+  detection: Record<string, DetectedAgent> | null;
+  env: EnvInfo | null;
+  branch: string | null;
   onToggle: () => void;
   onSelect: (id: string) => void;
   onNew: (agentId: string) => void;
   onOpenHandoff: () => void;
 };
 
+function initials(user: string) {
+  const clean = user.replace(/[^a-zA-Z0-9]/g, "");
+  return (clean.slice(0, 2) || "ME").toUpperCase();
+}
+
 export function Sidebar({
   sessions,
   activeId,
   collapsed,
+  detection,
+  env,
+  branch,
   onToggle,
   onSelect,
   onNew,
@@ -55,6 +69,24 @@ export function Sidebar({
     }
     return map;
   }, [filtered]);
+
+  /* Only groups whose CLI exists on this machine get a header; while detection
+     is still loading we keep the known set so the panel is not empty. */
+  const installed = useMemo(
+    () => agents.filter((agent) => (detection ? detection[agent.id]?.found : true)),
+    [detection],
+  );
+  const missing = useMemo(
+    () => agents.filter((agent) => (detection ? !detection[agent.id]?.found : false)),
+    [detection],
+  );
+
+  const firstUsable = installed.find((agent) => detection?.[agent.id]?.wired ?? true) ?? installed[0];
+  const visibleSessions = useMemo(
+    // byAgent is a Map: Object.values() would always be empty here.
+    () => Array.from(byAgent.values()).reduce((sum, list) => sum + list.length, 0),
+    [byAgent],
+  );
 
   return (
     <aside
@@ -102,23 +134,28 @@ export function Sidebar({
         {collapsed ? (
           <button
             type="button"
-            onClick={() => onNew("claude")}
-            title="新建会话 ⌘N"
+            onClick={() => onNew(firstUsable?.id ?? "claude")}
+            title={`新建会话 ⌘N${firstUsable ? "（" + firstUsable.name + "）" : ""}`}
             className="no-drag flex h-9 w-full items-center justify-center rounded-[10px] border border-white/[0.09] bg-white/[0.06] text-white/70 transition hover:bg-white/[0.1] hover:text-white"
           >
             <Plus size={16} />
           </button>
         ) : (
           <>
-            <button
-              type="button"
-              className="no-drag glass-card glass-card-hover flex w-full items-center gap-2 rounded-[10px] px-2.5 py-[7px] text-left transition"
-            >
-              <FolderGit2 size={13} className="text-white/40" />
-              <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/65">agentdeck</span>
-              <span className="rounded bg-white/[0.06] px-1 py-0.5 text-[9px] text-white/30">main</span>
-              <ChevronDown size={12} className="text-white/25" />
-            </button>
+            <div className="no-drag glass-card flex w-full items-center gap-2 rounded-[10px] px-2.5 py-[7px] text-left">
+              <FolderGit2 size={13} className="shrink-0 text-white/40" />
+              <span
+                title={env?.workspace}
+                className="min-w-0 flex-1 truncate text-[11.5px] text-white/65"
+              >
+                {env?.workspaceName ?? "未连接工作区"}
+              </span>
+              {branch && (
+                <span className="rounded bg-white/[0.06] px-1 py-0.5 text-[9px] text-white/30">
+                  {branch}
+                </span>
+              )}
+            </div>
 
             <div className="mt-2 flex h-[30px] items-center gap-2 rounded-[9px] border border-white/[0.055] bg-black/15 px-2.5 text-white/25 focus-within:border-white/[0.12]">
               <Search size={12} />
@@ -145,23 +182,58 @@ export function Sidebar({
       </div>
 
       <div className={cn("mt-3 flex-1 overflow-y-auto pb-2", collapsed ? "px-2" : "px-2")}>
-        {agents.map((agent) => {
+        {installed.map((agent) => {
           const items = byAgent.get(agent.id) ?? [];
+          const detected = detection?.[agent.id];
+          const loggedOut = detected?.auth === "missing";
+          const usable = (detected?.wired ?? true) && !loggedOut;
           if (query && items.length === 0) return null;
           return (
             <section key={agent.id} className="mb-2.5">
               {!collapsed ? (
                 <div className="group/head flex items-center gap-1.5 rounded-[7px] px-1.5 py-1">
                   <AgentBadge agentId={agent.id} size={16} />
-                  <span className="min-w-0 flex-1 truncate text-[10.5px] font-medium tracking-[0.01em] text-white/45">
+                  <span className="min-w-0 shrink truncate text-[10.5px] font-medium tracking-[0.01em] text-white/45">
                     {agent.name}
                   </span>
-                  <span className="text-[9px] tabular-nums text-white/20">{items.length}</span>
+                  {detected?.version && (
+                    <span
+                      title={`${detected.path ?? agent.id} · ${detected.version}`}
+                      className="min-w-0 max-w-[86px] truncate text-[8.5px] tabular-nums text-white/22"
+                    >
+                      {detected.version}
+                    </span>
+                  )}
+                  {!usable && (
+                    <span
+                      title={
+                        loggedOut
+                          ? `${agent.name} 已安装但未登录，先在终端登录再回来`
+                          : `${agent.name} 的适配器还没接上`
+                      }
+                      className="shrink-0 rounded-[3px] bg-[#e8c48a]/10 px-1 text-[8px] text-[#e6c07b]"
+                    >
+                      {loggedOut ? "未登录" : "未接入"}
+                    </span>
+                  )}
+                  <span className="ml-auto text-[9px] tabular-nums text-white/20">{items.length}</span>
                   <button
                     type="button"
                     onClick={() => onNew(agent.id)}
-                    title={`用 ${agent.name} 新建会话`}
-                    className="no-drag flex h-5 w-5 items-center justify-center rounded-[5px] text-white/25 transition hover:bg-white/[0.08] hover:text-white/75"
+                    disabled={!usable}
+                    title={
+                      usable
+                        ? `用 ${agent.name} 新建会话`
+                        : loggedOut
+                          ? `${agent.name} 未登录`
+                          : `${agent.name} 的适配器还没接上`
+                    }
+                    className={cn(
+                      "no-drag flex h-5 w-5 items-center justify-center rounded-[5px] transition",
+                      usable
+                        ? "text-white/25 hover:bg-white/[0.08] hover:text-white/75"
+                        : "cursor-not-allowed text-white/12",
+                    )}
                   >
                     <Plus size={12} />
                   </button>
@@ -172,8 +244,12 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => onNew(agent.id)}
-                    title={`用 ${agent.name} 新建会话`}
-                    className="no-drag flex h-5 w-5 items-center justify-center rounded-[5px] text-white/20 transition hover:bg-white/[0.08] hover:text-white/70"
+                    disabled={!usable}
+                    title={usable ? `用 ${agent.name} 新建会话` : `${agent.name} 未接入`}
+                    className={cn(
+                      "no-drag flex h-5 w-5 items-center justify-center rounded-[5px] transition",
+                      usable ? "text-white/20 hover:bg-white/[0.08] hover:text-white/70" : "text-white/10",
+                    )}
                   >
                     <Plus size={11} />
                   </button>
@@ -182,7 +258,11 @@ export function Sidebar({
 
               {items.length === 0 && !collapsed && !query && (
                 <div className="px-2 py-1.5 text-[9.5px] leading-relaxed text-white/18">
-                  {agent.kind === "api" ? "配置 Key 后可直接调用" : "暂无会话"}
+                  {!detected?.path
+                    ? "未检测到可执行文件"
+                    : loggedOut
+                      ? "未登录，暂不能新建会话"
+                      : "暂无会话"}
                 </div>
               )}
 
@@ -266,6 +346,26 @@ export function Sidebar({
             </section>
           );
         })}
+
+        {!collapsed && missing.length > 0 && (
+          <div className="mt-1 rounded-[9px] border border-white/[0.05] bg-black/10 px-2 py-2">
+            <div className="flex items-center gap-1.5 text-[9px] uppercase tracking-[0.1em] text-white/22">
+              <TerminalSquare size={10} />
+              未检测到
+            </div>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {missing.map((agent) => (
+                <span
+                  key={agent.id}
+                  title={`${agent.name}：PATH 里没有 ${agent.tagline}`}
+                  className="rounded bg-white/[0.04] px-1.5 py-0.5 text-[9px] text-white/25"
+                >
+                  {agent.name}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className={cn("shrink-0 border-t border-white/[0.055] p-2", collapsed && "px-1.5")}>
@@ -274,15 +374,16 @@ export function Sidebar({
             <div className="glass-card mb-2 rounded-[10px] p-2.5">
               <div className="flex items-center gap-1.5 text-[10px] text-white/40">
                 <Sparkles size={11} className="text-[#b48cff]" />
-                本月用量
-                <span className="ml-auto text-white/60">62%</span>
+                本机实况
+                <span className="ml-auto tabular-nums text-white/55">
+                  {installed.filter((agent) => detection?.[agent.id]?.found).length} 个执行器
+                </span>
               </div>
-              <div className="mt-2 h-[3px] overflow-hidden rounded-full bg-white/[0.08]">
-                <div className="usage-bar h-full w-[62%] rounded-full" />
-              </div>
-              <div className="mt-1.5 flex justify-between text-[9px] text-white/25">
-                <span>124k / 200k tokens</span>
-                <span>12 月 3 日重置</span>
+              <div className="mt-1.5 flex justify-between gap-2 text-[9px] text-white/25">
+                <span className="shrink-0">
+                  {visibleSessions > 0 ? `${visibleSessions} 个会话` : "还没有会话"}
+                </span>
+                <span className="truncate font-mono text-white/20">{env?.host ?? ""}</span>
               </div>
             </div>
             <div className="flex items-center gap-1.5">
@@ -294,11 +395,13 @@ export function Sidebar({
               </button>
               <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1">
                 <div className="flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-br from-[#f0c9a0] to-[#c78d8d] text-[9px] font-semibold text-[#2a1c16]">
-                  LZ
+                  {initials(env?.user ?? "me")}
                 </div>
                 <div className="min-w-0">
-                  <div className="truncate text-[10.5px] text-white/60">Lu Zhaotian</div>
-                  <div className="text-[9px] text-white/25">Personal</div>
+                  <div className="truncate text-[10.5px] text-white/60">{env?.user ?? "本机用户"}</div>
+                  <div className="truncate text-[9px] text-white/25">
+                    {env ? `agentd ${env.version}` : "agentd 未连接"}
+                  </div>
                 </div>
               </div>
             </div>
@@ -308,7 +411,7 @@ export function Sidebar({
             type="button"
             className="no-drag mx-auto flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#f0c9a0] to-[#c78d8d] text-[9px] font-semibold text-[#2a1c16]"
           >
-            LZ
+            {initials(env?.user ?? "me")}
           </button>
         )}
       </div>
