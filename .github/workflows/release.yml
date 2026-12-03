@@ -17,8 +17,12 @@ jobs:
           - name: macOS arm64
             os: macos-latest
             target: aarch64-apple-darwin
+          # macos-13 (the last Intel image) sat in the queue for hours on
+          # v0.2.0, so build the Intel bundle on an arm64 runner instead and
+          # cross-compile: rust-toolchain installs the x86_64 target below and
+          # Bun compiles the sidecar for bun-darwin-x64.
           - name: macOS x64
-            os: macos-13
+            os: macos-latest
             target: x86_64-apple-darwin
           - name: Windows x64
             os: windows-latest
