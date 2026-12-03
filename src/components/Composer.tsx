@@ -1,4 +1,15 @@
-import { ArrowUp, AtSign, Command, Paperclip, Plus, Square, Waypoints } from "lucide-react";
+import {
+  ArrowUp,
+  AtSign,
+  Command,
+  GitBranch,
+  Paperclip,
+  Plus,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  Waypoints,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
@@ -11,9 +22,16 @@ type Props = {
   changedFiles?: number | null;
   contextChars?: number;
   contextBudget?: number;
+  /** Branch of the isolated worktree this session runs in, when enabled. */
+  worktreeBranch?: string | null;
+  worktreeBusy?: boolean;
+  /** Whether the next turn may run Bash/git/tests without a permission prompt. */
+  autoApprove?: boolean;
   onSend: (text: string) => void;
   onCancel: () => void;
   onOpenHandoff: () => void;
+  onToggleWorktree: () => void;
+  onToggleAutoApprove: () => void;
 };
 
 export function Composer({
@@ -24,9 +42,14 @@ export function Composer({
   changedFiles,
   contextChars,
   contextBudget,
+  worktreeBranch,
+  worktreeBusy,
+  autoApprove,
   onSend,
   onCancel,
   onOpenHandoff,
+  onToggleWorktree,
+  onToggleAutoApprove,
 }: Props) {
   const [value, setValue] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -51,8 +74,13 @@ export function Composer({
       <div className="mx-auto w-full max-w-[780px]">
         <div className="mb-2 flex items-center gap-1.5 text-[9.5px] text-white/25">
           <span className="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-[1px]">
-            agentdeck / {branch ?? "main"}
+            agentdeck / {worktreeBranch ?? branch ?? "main"}
           </span>
+          {worktreeBranch && (
+            <span className="rounded border border-[#7fd4c1]/25 bg-[#7fd4c1]/[0.08] px-1.5 py-[1px] text-[#a8e6d8]/90">
+              隔离工作树
+            </span>
+          )}
           {typeof changedFiles === "number" && changedFiles > 0 && (
             <>
               <span>·</span>
@@ -99,6 +127,44 @@ export function Composer({
               className="flex h-7 w-7 items-center justify-center rounded-[7px] text-white/32 transition hover:bg-white/[0.07] hover:text-white/65"
             >
               <Paperclip size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={onToggleWorktree}
+              disabled={worktreeBusy}
+              title={
+                worktreeBranch
+                  ? `退出隔离工作树 ${worktreeBranch}`
+                  : "在隔离工作树里运行：开一条 agentdeck/run-* 分支，主工作区不动"
+              }
+              className={cn(
+                "flex h-7 items-center gap-1 rounded-[7px] px-1.5 text-[10px] transition",
+                worktreeBranch
+                  ? "bg-[#7fd4c1]/[0.12] text-[#a8e6d8] hover:bg-[#7fd4c1]/[0.18]"
+                  : "text-white/32 hover:bg-white/[0.07] hover:text-white/65",
+              )}
+            >
+              <GitBranch size={13} className={worktreeBusy ? "animate-pulse" : undefined} />
+              {worktreeBranch ? "隔离中" : ""}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleAutoApprove}
+              title={
+                autoApprove
+                  ? "自动批准命令：开 · 执行器可以跑 Bash、git、测试，不再弹权限（点按关闭）"
+                  : "自动批准命令：关 · 只自动接受文件编辑，Bash / git / 测试会被拒绝"
+              }
+              aria-pressed={autoApprove}
+              className={cn(
+                "flex h-7 items-center gap-1 rounded-[7px] px-1.5 text-[10px] transition",
+                autoApprove
+                  ? "bg-[#e6c07b]/[0.14] text-[#f0d49b] hover:bg-[#e6c07b]/[0.2]"
+                  : "text-white/32 hover:bg-white/[0.07] hover:text-white/65",
+              )}
+            >
+              {autoApprove ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
+              {autoApprove ? "自动批准" : ""}
             </button>
             <button
               type="button"

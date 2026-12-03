@@ -40,6 +40,8 @@ export type Session = {
   handoffs?: string[];
   /** Session this one was forked from when switching executors. */
   inheritedFrom?: string;
+  /** Isolated git worktree this session's turns run in, if the user opted in. */
+  worktree?: { path: string; branch: string };
 };
 
 export type Agent = {

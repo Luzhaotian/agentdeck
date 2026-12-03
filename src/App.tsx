@@ -9,7 +9,15 @@ import type { Agent, Message, Session } from "./data";
 import { agents } from "./data";
 import { buildPrompt, isQuotaError, messageText } from "./lib/context";
 import type { DetectedAgent, EnvInfo } from "./lib/daemon";
-import { loadAgents, loadAppState, loadGitState, promptDaemon, saveAppState } from "./lib/daemon";
+import {
+  createWorktree,
+  loadAgents,
+  loadAppState,
+  loadGitState,
+  promptDaemon,
+  removeWorktree,
+  saveAppState,
+} from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -68,6 +76,11 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(!isTauri);
   const [git, setGit] = useState<{ branch: string; count: number } | null>(null);
+  const [worktreeBusy, setWorktreeBusy] = useState(false);
+  // Opt-in per app run: a fresh launch is always back to "edits only", because
+  // auto-approving Bash is the one switch that lets an agent run arbitrary
+  // commands, so it should not be sticky without the user seeing it.
+  const [autoApprove, setAutoApprove] = useState(false);
 
   const cancelRef = useRef<Map<string, () => void>>(new Map());
   const savedRef = useRef<string>("");
@@ -112,9 +125,17 @@ export default function App() {
         for (const [key, value] of Object.entries(snapshot.messages)) {
           if (!isDemo(key)) realMessages[key] = value;
         }
-        setSessions(realSessions);
+        // A turn cannot survive a restart: whatever was "running" in the saved
+        // snapshot lost its socket (and its child process) with the old window,
+        // so it is idle now. Without this the sidebar keeps a phantom LIVE dot
+        // and the composer refuses to send.
+        const revived = realSessions.map((item) =>
+          item.state === "running" ? { ...item, state: "idle" as const } : item,
+        );
+        setSessions(revived);
         setMessages(realMessages);
-        const first = realSessions[0];
+        const last = revived.find((item) => item.id === snapshot.activeId);
+        const first = last ?? revived[0];
         if (first) {
           setActiveId(first.id);
           setAgentId(first.agent);
@@ -131,16 +152,16 @@ export default function App() {
   /* ------------------------------------------------------------------- save */
   useEffect(() => {
     if (!isTauri || !hydrated) return;
-    const payload = JSON.stringify({ sessions, messages });
+    const payload = JSON.stringify({ sessions, messages, activeId });
     if (payload === savedRef.current) return;
     const timer = window.setTimeout(() => {
       savedRef.current = payload;
-      void saveAppState({ sessions, messages }).then((ok) => {
+      void saveAppState({ sessions, messages, activeId }).then((ok) => {
         if (!ok) setNotice("持久化失败：agentd 没有确认写入 SQLite");
       });
     }, 700);
     return () => window.clearTimeout(timer);
-  }, [sessions, messages, hydrated]);
+  }, [sessions, messages, activeId, hydrated]);
 
   useEffect(() => {
     if (!notice) return;
@@ -320,7 +341,12 @@ export default function App() {
           finishTurn(targetId);
         },
       },
-      { agent: targetSession.agent, model: cliModel },
+      {
+        agent: targetSession.agent,
+        model: cliModel,
+        worktree: targetSession.worktree?.path,
+        autoApprove,
+      },
     )
       .then((dispose) => {
         cancelRef.current.set(targetId, dispose);
@@ -330,6 +356,42 @@ export default function App() {
         updateAssistant((current) => (current ? current + "\n\n" : "") + "⚠️ " + message);
         finishTurn(targetId);
       });
+  };
+
+  const toggleWorktree = async () => {
+    if (!activeId || worktreeBusy) return;
+    if (activeSession.worktree) {
+      setWorktreeBusy(true);
+      const result = await removeWorktree(
+        activeSession.worktree.path,
+        activeSession.worktree.branch,
+      );
+      setWorktreeBusy(false);
+      if (!result?.ok) {
+        setNotice(`移除工作树失败：${result && "error" in result ? result.error : "agentd 没有响应"}`);
+        return;
+      }
+      setSessions((prev) =>
+        prev.map((item) => (item.id === activeId ? { ...item, worktree: undefined } : item)),
+      );
+      setNotice("已退出隔离工作树，之后的回合回到主工作区");
+      return;
+    }
+    setWorktreeBusy(true);
+    const result = await createWorktree();
+    setWorktreeBusy(false);
+    if (!result?.ok) {
+      setNotice(`创建隔离工作树失败：${result && "error" in result ? result.error : "agentd 没有响应"}`);
+      return;
+    }
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.id === activeId
+          ? { ...item, worktree: { path: result.path, branch: result.branch } }
+          : item,
+      ),
+    );
+    setNotice(`这个会话之后在 ${result.branch} 上运行，主工作区不会被改动`);
   };
 
   const cancel = () => {
@@ -407,8 +469,9 @@ export default function App() {
   useEffect(() => {
     if (pending[activeId]) return;
     let alive = true;
+    const cwd = activeSession.worktree?.path;
     const run = () => {
-      void loadGitState().then((state) => {
+      void loadGitState(cwd).then((state) => {
         if (!alive || !state?.repo) return;
         setGit({ branch: state.branch ?? "", count: state.files.length });
       });
@@ -419,7 +482,7 @@ export default function App() {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [pending, activeId, messages]);
+  }, [pending, activeId, messages, activeSession.worktree?.path]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -545,9 +608,14 @@ export default function App() {
             changedFiles={git?.count ?? null}
             contextChars={activeMessages.reduce((sum, message) => sum + messageText(message).length, 0)}
             contextBudget={14000}
+            worktreeBranch={activeSession.worktree?.branch ?? null}
+            worktreeBusy={worktreeBusy}
+            autoApprove={autoApprove}
             onSend={send}
             onCancel={cancel}
             onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
+            onToggleWorktree={() => void toggleWorktree()}
+            onToggleAutoApprove={() => setAutoApprove((prev) => !prev)}
           />
         </main>
 

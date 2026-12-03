@@ -17,11 +17,21 @@ export type PromptOptions = {
   agent?: string;
   model?: string;
   cwd?: string;
+  /** Absolute path of an isolated git worktree this turn should run in. */
+  worktree?: string;
+  /** Let the CLI run Bash/git/tests without a permission prompt. */
+  autoApprove?: boolean;
 };
+
+export type WorktreeResult =
+  | { ok: true; path: string; branch: string; repo: string }
+  | { ok: false; error: string };
 
 export type Snapshot = {
   sessions: Session[];
   messages: Record<string, Message[]>;
+  /** Session that was open when the snapshot was taken, so a restart lands where you left off. */
+  activeId?: string;
 };
 
 export type GitFile = {
@@ -239,6 +249,30 @@ export async function loadGitDiff(path: string, cwd?: string): Promise<GitDiff |
   return reply?.diff ?? null;
 }
 
+/** Creates a throwaway worktree + branch (`agentdeck/run-<stamp>`) for one run. */
+export async function createWorktree(cwd?: string): Promise<WorktreeResult | null> {
+  const reply = await wsRequest<{ result: WorktreeResult }>(
+    { type: "worktree-create", cwd },
+    "worktree",
+    20000,
+  );
+  return reply?.result ?? null;
+}
+
+/** Removes a worktree agentd created, and deletes its branch. */
+export async function removeWorktree(
+  path: string,
+  branch: string,
+  cwd?: string,
+): Promise<WorktreeResult | null> {
+  const reply = await wsRequest<{ result: WorktreeResult }>(
+    { type: "worktree-remove", path, branch, cwd },
+    "worktree-removed",
+    20000,
+  );
+  return reply?.result ?? null;
+}
+
 /**
  * Opens a short-lived WebSocket to agentd for one prompt and streams chunks.
  * Resolves with a disposer that cancels the stream.
@@ -282,6 +316,8 @@ export async function promptDaemon(
         agent: options.agent,
         model: options.model,
         cwd: options.cwd,
+        worktree: options.worktree,
+        autoApprove: options.autoApprove === true,
       }),
     );
   };

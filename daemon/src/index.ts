@@ -15,6 +15,10 @@ type PromptPayload = {
   agent?: string;
   model?: string;
   cwd?: string;
+  /** Absolute path of an isolated git worktree to run this turn in. */
+  worktree?: string;
+  /** Run the CLI without permission prompts (Bash, git, tests). */
+  autoApprove?: boolean;
 };
 
 type Snapshot = {
@@ -219,11 +223,13 @@ function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; la
       "stream-json",
       "--verbose",
       "--include-partial-messages",
-      // Non-interactive runs cannot answer permission prompts; let the agent
-      // edit files in its workspace without silently stalling.
-      "--permission-mode",
-      "acceptEdits",
     ];
+    // Non-interactive runs cannot answer permission prompts. File edits are
+    // always allowed (acceptEdits), but Bash, git and test runs are still
+    // refused in that mode, so the deck exposes an explicit opt-in that
+    // bypasses the prompt entirely for the turns the user asked for.
+    if (payload.autoApprove) args.push("--dangerously-skip-permissions");
+    else args.push("--permission-mode", "acceptEdits");
     if (model) args.push("--model", model);
     return { args, label: "Claude Code" };
   }
@@ -385,6 +391,58 @@ function gitDiff(cwd: string, path: string) {
     patch: patch.length > limit ? patch.slice(0, limit) : patch,
     truncated: patch.length > limit,
   };
+}
+
+/* ------------------------------------------------------------- git worktrees */
+
+type WorktreeCreated = { ok: true; path: string; branch: string; repo: string } | { ok: false; error: string };
+
+/** One throwaway branch + checkout per run, so a turn never lands straight on main. */
+function worktreeCreate(cwd: string): WorktreeCreated {
+  const top = git(["rev-parse", "--show-toplevel"], cwd);
+  if (top.code !== 0) return { ok: false, error: "当前工作区不是 git 仓库，无法创建隔离工作树。" };
+  const repo = top.out.trim();
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+  const slug = `run-${stamp}`;
+  const branch = `agentdeck/${slug}`;
+  // Kept outside the repo on purpose: a checkout inside the tree makes Vite and
+  // tsc watchers fire on every copy of index.html / tsconfig.json, which forces a
+  // full page reload in dev and wipes the UI state that just opened the worktree.
+  const path = join(appDataDir(), "worktrees", `${basename(repo)}-${slug}`);
+  mkdirSync(dirname(path), { recursive: true });
+  const add = git(["worktree", "add", "-b", branch, path, "HEAD"], repo);
+  if (add.code !== 0) {
+    return { ok: false, error: add.err.trim().slice(0, 400) || "git worktree add 失败" };
+  }
+  return { ok: true, path, branch, repo };
+}
+
+function worktreeRemove(cwd: string, path: string, branch?: string) {
+  if (!path.trim()) return { ok: false, error: "缺少 path" };
+  // Never throw away uncommitted work: leaving a dirty tree would delete every
+  // edit the run made. The user commits/discards first, or keeps working there.
+  const dirty = git(["status", "--porcelain"], path);
+  if (dirty.code === 0) {
+    const changed = dirty.out.split("\n").filter((line) => line.trim()).length;
+    if (changed > 0) {
+      return {
+        ok: false,
+        error: `工作树里还有 ${changed} 个未提交的改动（${path}）。先提交或丢弃，再退出隔离。`,
+      };
+    }
+  }
+  const rm = git(["worktree", "remove", "--force", path], cwd);
+  git(["worktree", "prune"], cwd);
+  if (branch && branch.startsWith("agentdeck/")) git(["branch", "-D", branch], cwd);
+  if (rm.code !== 0) return { ok: false, error: rm.err.trim().slice(0, 400) || "git worktree remove 失败" };
+  return { ok: true };
+}
+
+/** Where an agent turn should actually run for a session. */
+function sessionCwd(requested: string | undefined, worktree: string | undefined) {
+  const tree = worktree?.trim();
+  if (tree) return tree;
+  return requested?.trim() || workspace;
 }
 
 /* ------------------------------------------------------- executor detection */
@@ -636,6 +694,28 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
+      if (payload.type === "worktree-create") {
+        const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
+        try {
+          send(ws, { type: "worktree", result: worktreeCreate(cwd) });
+        } catch (error) {
+          send(ws, { type: "worktree", result: { ok: false, error: error instanceof Error ? error.message : String(error) } });
+        }
+        return;
+      }
+
+      if (payload.type === "worktree-remove") {
+        const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
+        const path = String((payload as { path?: string }).path ?? "");
+        const branch = String((payload as { branch?: string }).branch ?? "");
+        try {
+          send(ws, { type: "worktree-removed", result: worktreeRemove(cwd, path, branch) });
+        } catch (error) {
+          send(ws, { type: "worktree-removed", result: { ok: false, error: error instanceof Error ? error.message : String(error) } });
+        }
+        return;
+      }
+
       if (payload.type === "cancel") {
         const child = ws.data.child;
         ws.data.child = undefined;
@@ -666,7 +746,8 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
-      const cwd = payload.cwd?.trim() || workspace;
+      // A session pinned to a worktree runs there; otherwise the workspace root.
+      const cwd = sessionCwd(payload.cwd, (payload as { worktree?: string }).worktree);
       ws.data.cancelled = false;
       let command: { args: string[]; label: string };
       try {

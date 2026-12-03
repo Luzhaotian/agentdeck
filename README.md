@@ -5,7 +5,7 @@
 
 A command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands. Runs on **macOS, Windows and Linux**.
 
-> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, and the `变更` tab reads the real working tree from git. Approvals, git worktrees and the ACP adapters (Qoder / OpenCode) are still missing.
+> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, the `变更` tab reads the real working tree from git, and any session can run in its own git worktree on an `agentdeck/run-*` branch. Approvals are still a coarse opt-in switch, and the ACP adapters (Qoder / OpenCode) are still missing.
 
 ## Screenshots
 
@@ -61,6 +61,24 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - The pane (first block of `src/components/ContextPanel.tsx`) shows branch, `N 个文件 · +x −y`, ↑ahead/↓behind, one row per file, and on click the colored unified patch. The composer footer now reads the same source instead of the old hardcoded `2 files changed`.
 - Click handlers are ordinary `onClick`; synthetic pointer clicks coming from automation sometimes miss inside the scrolling pane, so tests drive the rows through the accessibility tree (`AXButton "M src/App.tsx +19 −2"`).
 - Freshness: the app polls `git-state` every 15s while the session is idle to keep the composer footer honest, and the open pane re-reads every 8s so a turn that just wrote files shows up without pressing refresh. When the tree is clean the pane hides the `0 个文件` summary and says so explicitly.
+
+## Isolated worktrees
+
+A session can be pinched off into its own git worktree so a risky turn never touches the branch you are sitting on.
+
+- The composer's branch button (between the paperclip and `@`) toggles it. Enabling calls `{type:"worktree-create",cwd}` → the sidecar runs `git rev-parse --show-toplevel`, then `git worktree add -b agentdeck/run-<YYYYMMDD-HHMMSS> <path> HEAD`. The session stores `{path, branch}`, and every later prompt runs with that `cwd` — the `meta` event reports it, so the UI and the `变更` pane both follow the worktree, not the main checkout.
+- **Worktrees live outside the repository**: `~/Library/Application Support/AgentDeck/worktrees/<repo>-run-…` (`appDataDir()`). Putting them under `<repo>/.agentdeck` looked tidier but the Vite dev server watched the new `index.html`/`tsconfig.json` and forced a full page reload, which reset React state and lost the just-created worktree. `vite.config.ts` also ignores `**/.agentdeck/**` for the same reason.
+- **Clean-tree guard.** Disabling calls `{type:"worktree-remove"}`; the sidecar refuses while `git status --porcelain` in that worktree is non-empty, answering `工作树里还有 N 个未提交的改动（…）。先提交或丢弃，再退出隔离。` so a click can never silently drop an agent's work. Once the tree is clean it runs `worktree remove --force`, `worktree prune` and `branch -D`.
+- Verified end to end: a prompt told the agent to write a file, the file appeared only inside the worktree, the session survived a restart still pointing at it, exit was refused while dirty and succeeded after committing.
+
+## Approvals today
+
+`claude -p` has no channel to answer a permission request mid-turn, so there is nothing to click while a turn is running. The composer therefore has one explicit switch instead:
+
+- **Off (default).** The CLI runs with `--permission-mode acceptEdits`. File edits (the `Write` / `Edit` tools) and read-only Bash (`git log`, `git status`) go through; any mutating command (`git add`, `git commit`, `touch`) is denied, and the agent can only tell the user "提交操作被权限系统拦截了 … 需要你手动批准才能执行". That was measured, not assumed.
+- **On (自动批准).** The CLI gets `--dangerously-skip-permissions` for every turn of this app run, so Bash, git and tests actually run. Verified end to end: with the switch on, a turn asking for `touch autoapprove-ok.txt && ls -l autoapprove-ok.txt` returned the real `ls` line (`-rw-r--r--@ 1 luzhaotian staff 0 Dec 3 22:46 autoapprove-ok.txt`) and the file existed on disk.
+
+The switch is deliberately not persisted: a fresh launch is always back to edits-only, because this is the one setting that lets an agent run arbitrary commands, and it should never be inherited silently from a previous window. When the ACP adapters land, this switch is what the real approval bus (`session/request_permission`) will replace.
 
 ## Layout
 
@@ -155,7 +173,7 @@ Adapter failures are translated instead of dumping raw CLI noise: `explainError(
 
 | UI agent | Sidecar command | Notes |
 | --- | --- | --- |
-| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode acceptEdits` | Works end to end; streams incremental deltas and reports the real model back through `meta` |
+| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode acceptEdits` (or `--dangerously-skip-permissions` when 自动批准 is on) | Works end to end; streams incremental deltas and reports the real model back through `meta` |
 | Cursor Agent | `cursor-agent -p <text> --output-format stream-json --stream-partial-output --workspace <cwd>` | Adapter implemented; this account currently reports “No models available” |
 | Codex | `codex exec --json --skip-git-repo-check <text>` | Adapter parses `item.completed` / `agent_message`; the CLI is installed here but logged out, so the UI marks it 未登录 and a turn returns the 401 hint |
 | Qoder / OpenCode | — | No `--acp` channel yet; the sidecar returns an explicit error instead of hanging |
@@ -175,6 +193,8 @@ Two gotchas worth knowing:
 5. ~~Git-backed diff/review pane (real `git status`/`git diff`, clickable patch, live composer footer).~~
 6. ~~Real executor detection (PATH + version + login probe) instead of a hardcoded sidebar.~~
 7. ~~Cross-platform builds: Windows and Linux sidecars, a CI matrix and release artifacts for four targets.~~
-8. Approval bus (`session/request_permission`) and per-run git worktrees. The bus needs a channel that can answer a permission request mid-turn — `claude -p` has none, so it only becomes real together with the ACP adapter below (or the Agent SDK's `canUseTool`).
-9. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.
-10. Sign, notarize, staple, ship a DMG and a Homebrew cask.
+8. ~~Per-session git worktrees with a clean-tree guard, created outside the repo so dev tooling cannot reload the window.~~
+9. ~~Opt-in 自动批准 switch, so the agent can actually run Bash/git/tests; off by default per app run.~~
+10. Approval bus (`session/request_permission`). It needs a channel that can answer a permission request mid-turn — `claude -p` has none, so it only becomes real together with the ACP adapter below (or the Agent SDK's `canUseTool`).
+11. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.
+12. Sign, notarize, staple, ship a DMG and a Homebrew cask.

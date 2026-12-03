@@ -81,7 +81,7 @@ export function ContextPanel({
             onRemoveHandoff={onRemoveHandoff}
           />
         )}
-        {tab === "changes" && <ChangesTab messages={messages} active />}
+        {tab === "changes" && <ChangesTab messages={messages} active cwd={session.worktree?.path} />}
         {tab === "plan" && <PlanTab messages={messages} />}
       </div>
     </aside>
@@ -190,7 +190,16 @@ function repoNotice(state: GitState | null, loading: boolean) {
   return "agentd 的工作目录不是 git 仓库" + detail + "，只能显示会话里的结构化变更。";
 }
 
-function ChangesTab({ messages, active = false }: { messages: Message[]; active?: boolean }) {
+function ChangesTab({
+  messages,
+  active = false,
+  cwd,
+}: {
+  messages: Message[];
+  active?: boolean;
+  /** Worktree the session runs in; falls back to the daemon workspace. */
+  cwd?: string;
+}) {
   const diffs = useMemo(
     () =>
       messages.flatMap((message) =>
@@ -214,7 +223,7 @@ function ChangesTab({ messages, active = false }: { messages: Message[]; active?
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    const next = await loadGitState();
+    const next = await loadGitState(cwd);
     setState(next);
     setLoading(false);
   }, []);
@@ -239,7 +248,7 @@ function ChangesTab({ messages, active = false }: { messages: Message[]; active?
     }
     let alive = true;
     setDiffLoading(true);
-    void loadGitDiff(selected).then((result) => {
+    void loadGitDiff(selected, cwd).then((result) => {
       if (!alive) return;
       setDiff(result);
       setDiffLoading(false);

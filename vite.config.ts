@@ -12,6 +12,12 @@ export default defineConfig({
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
-    watch: { ignored: ["**/src-tauri/**", "**/daemon/**"] },
+    // Anything the app does not import must not trigger a reload: a full page
+    // reload aborts the in-flight turn (the socket closes and the daemon kills
+    // the child), so docs, sidecar sources, Rust code and stray worktrees are
+    // all excluded from the watcher.
+    watch: {
+      ignored: ["**/src-tauri/**", "**/daemon/**", "**/.agentdeck/**", "**/*.md"],
+    },
   },
 });
