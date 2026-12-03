@@ -2,7 +2,7 @@
 
 A macOS command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands.
 
-> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, and one conversation can pull in another agent's history as a handoff summary. Approvals, git worktrees and the ACP adapters (Qoder / OpenCode) are still missing.
+> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, and the `变更` tab reads the real working tree from git. Approvals, git worktrees and the ACP adapters (Qoder / OpenCode) are still missing.
 
 ## Stack
 
@@ -37,6 +37,14 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - **Handoff.** `交接` (⇧⌘H) opens `src/components/HandoffDialog.tsx`. Import attaches another session's transcript to the current one (`session.handoffs`); switching to another agent clones the messages into a new session and marks it `inheritedFrom`. Both end up in `buildPrompt()` (`src/lib/context.ts`): recent transcript capped at 14k chars, each handoff summary capped at 2.6k, so every turn re-sends the relevant context instead of relying on the CLI's memory.
 - **Cancel.** The stop button sends `{type:"cancel"}` over the socket; the sidecar `SIGTERM`s the child, `SIGKILL`s it 2.5 s later, answers `done{cancelled:true}`, and the UI appends `已停止这一轮执行。` while keeping the partial answer.
 - **Quota guard.** If an agent reports a quota/auth failure, the UI shows a banner with a handoff CTA instead of silently dying.
+
+## Real git changes in the `变更` tab
+
+- The sidecar answers two requests against the workspace it runs in: `{type:"git",cwd?}` → `git-state` and `{type:"git-diff",cwd?,path}` → `git-diff`. HTTP twins `GET /git` and `GET /git/diff?path=` exist for curl debugging, but the WebView uses the socket because a `fetch` from `localhost:1420` to `127.0.0.1:<port>` is cross-origin.
+- `gitState()` runs `rev-parse --show-toplevel`, `rev-list --left-right --count @{upstream}...HEAD` (ahead/behind), `git diff --numstat HEAD` (line counts) and `git status --porcelain=v1 -z --untracked-files=all`. Untracked files show as `A` with their real line count; at most 300 files are listed.
+- `gitDiff()` returns `git diff HEAD -- <path>` for tracked files and `git diff --no-index /dev/null <path>` for new ones, truncated at 80k chars.
+- The pane (first block of `src/components/ContextPanel.tsx`) shows branch, `N 个文件 · +x −y`, ↑ahead/↓behind, one row per file, and on click the colored unified patch. The composer footer now reads the same source instead of the old hardcoded `2 files changed`.
+- Click handlers are ordinary `onClick`; synthetic pointer clicks coming from automation sometimes miss inside the scrolling pane, so tests drive the rows through the accessibility tree (`AXButton "M src/App.tsx +19 −2"`).
 
 ## Layout
 
@@ -112,7 +120,7 @@ Two gotchas worth knowing:
 2. ~~Map the model picker to real CLI model ids and show the model reported by the agent's `init` event.~~
 3. ~~Real session store (SQLite via `bun:sqlite`) and handoff on turn boundaries.~~
 4. ~~Cancel button that kills the child process and keeps the partial answer.~~
-5. Git-backed diff/review pane (the `变更` tab currently renders structured blocks from messages).
+5. ~~Git-backed diff/review pane (real `git status`/`git diff`, clickable patch, live composer footer).~~
 6. Approval bus (`session/request_permission`) and per-run git worktrees.
 7. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.
 8. Sign, notarize, staple, ship a DMG and a Homebrew cask.

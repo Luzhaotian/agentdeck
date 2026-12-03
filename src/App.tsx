@@ -7,8 +7,8 @@ import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
 import type { Message, Session } from "./data";
 import { agents, seedMessages, seedSessions } from "./data";
-import { buildPrompt, isQuotaError } from "./lib/context";
-import { loadAppState, promptDaemon, saveAppState } from "./lib/daemon";
+import { buildPrompt, isQuotaError, messageText } from "./lib/context";
+import { loadAppState, loadGitState, promptDaemon, saveAppState } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -51,6 +51,7 @@ export default function App() {
   const [quota, setQuota] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(!isTauri);
+  const [git, setGit] = useState<{ branch: string; count: number } | null>(null);
 
   const cancelRef = useRef<Map<string, () => void>>(new Map());
   const savedRef = useRef<string>("");
@@ -355,6 +356,18 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (pending[activeId]) return;
+    let alive = true;
+    void loadGitState().then((state) => {
+      if (!alive || !state?.repo) return;
+      setGit({ branch: state.branch ?? "", count: state.files.length });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [pending, activeId, messages]);
+
+  useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!event.metaKey) return;
       const key = event.key.toLowerCase();
@@ -461,6 +474,10 @@ export default function App() {
             agentId={agentId}
             model={model}
             busy={busy}
+            branch={git?.branch ?? null}
+            changedFiles={git?.count ?? null}
+            contextChars={activeMessages.reduce((sum, message) => sum + messageText(message).length, 0)}
+            contextBudget={14000}
             onSend={send}
             onCancel={cancel}
             onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}

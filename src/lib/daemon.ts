@@ -24,6 +24,32 @@ export type Snapshot = {
   messages: Record<string, Message[]>;
 };
 
+export type GitFile = {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+};
+
+export type GitState = {
+  repo: boolean;
+  root?: string;
+  branch?: string;
+  ahead?: number;
+  behind?: number;
+  files: GitFile[];
+  error?: string;
+};
+
+export type GitDiff = {
+  ok: boolean;
+  path?: string;
+  patch: string;
+  truncated: boolean;
+  empty?: string;
+  error?: string;
+};
+
 let infoPromise: Promise<DaemonInfo | null> | null = null;
 
 export function getDaemonInfo() {
@@ -128,6 +154,52 @@ export async function saveAppState(snapshot: Snapshot): Promise<boolean> {
 
     socket.send(JSON.stringify({ type: "save", ...snapshot }));
   });
+}
+
+function wsRequest<T>(payload: unknown, expect: string, timeoutMs = 4000): Promise<T | null> {
+  return getDaemonInfo().then((info) => {
+    if (!info) return null;
+    return new Promise<T | null>((resolve) => {
+      const socket = new WebSocket(
+        `ws://127.0.0.1:${info.port}/ws?token=${encodeURIComponent(info.token)}`,
+      );
+      let settled = false;
+      const finish = (value: T | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        try {
+          socket.close();
+        } catch {
+          /* noop */
+        }
+        resolve(value);
+      };
+      const timer = window.setTimeout(() => finish(null), timeoutMs);
+      socket.onopen = () => socket.send(JSON.stringify(payload));
+      socket.onmessage = (event) => {
+        try {
+          const data = JSON.parse(String(event.data));
+          if (data?.type === expect) finish(data as T);
+        } catch {
+          /* ignore */
+        }
+      };
+      socket.onerror = () => finish(null);
+    });
+  });
+}
+
+/** Reads the working tree state of the daemon's workspace from git. */
+export async function loadGitState(cwd?: string): Promise<GitState | null> {
+  const reply = await wsRequest<{ state: GitState }>({ type: "git", cwd }, "git-state");
+  return reply?.state ?? null;
+}
+
+/** Reads one file's patch against HEAD (untracked files come back as new). */
+export async function loadGitDiff(path: string, cwd?: string): Promise<GitDiff | null> {
+  const reply = await wsRequest<{ diff: GitDiff }>({ type: "git-diff", path, cwd }, "git-diff");
+  return reply?.diff ?? null;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -141,6 +141,128 @@ function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; la
   throw new Error(`未知执行器：${agent}`);
 }
 
+type GitFile = { path: string; status: string; additions: number; deletions: number };
+
+function git(args: string[], cwd: string) {
+  try {
+    const proc = Bun.spawnSync({
+      cmd: ["git", "-C", cwd, ...args],
+      cwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat" },
+    });
+    return {
+      code: proc.exitCode ?? 1,
+      out: proc.stdout?.toString() ?? "",
+      err: proc.stderr?.toString() ?? "",
+    };
+  } catch (error) {
+    return { code: 1, out: "", err: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function countLines(absPath: string) {
+  try {
+    const stat = statSync(absPath);
+    if (!stat.isFile() || stat.size > 2_000_000) return 0;
+    const text = readFileSync(absPath, "utf8");
+    if (!text) return 0;
+    return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+  } catch {
+    return 0;
+  }
+}
+
+function gitState(cwd: string) {
+  const top = git(["rev-parse", "--show-toplevel"], cwd);
+  if (top.code !== 0) {
+    return { repo: false, files: [] as GitFile[], error: top.err.trim().slice(0, 300) };
+  }
+  const root = top.out.trim();
+  const head = git(["rev-parse", "--abbrev-ref", "HEAD"], root);
+  const branch = head.code === 0 ? head.out.trim() : "HEAD";
+
+  let ahead = 0;
+  let behind = 0;
+  const upstream = git(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], root);
+  if (upstream.code === 0) {
+    const [left, right] = upstream.out.trim().split(/\s+/);
+    behind = Number(left) || 0;
+    ahead = Number(right) || 0;
+  }
+
+  // Working tree against HEAD (staged + unstaged) gives the per-file line counts.
+  const stats = new Map<string, { additions: number; deletions: number }>();
+  const numstat = git(["diff", "--numstat", "HEAD"], root);
+  if (numstat.code === 0) {
+    for (const line of numstat.out.split("\n")) {
+      if (!line.trim()) continue;
+      const [add, del, ...rest] = line.split("\t");
+      const file = rest.join("\t");
+      if (!file) continue;
+      stats.set(file, {
+        additions: Number(add) || 0,
+        deletions: Number(del) || 0,
+      });
+    }
+  }
+
+  const statusOut = git(
+    ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    root,
+  ).out;
+  const entries = statusOut.split("\0").filter((item) => item.length > 0);
+  const files: GitFile[] = [];
+  for (let index = 0; index < entries.length && files.length < 300; index += 1) {
+    const entry = entries[index];
+    const status = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (!path) continue;
+    // Renames/copies carry the source path in the next NUL-separated token.
+    if (status.startsWith("R") || status.startsWith("C")) index += 1;
+    const counts = stats.get(path) ?? { additions: 0, deletions: 0 };
+    const untracked = status === "??";
+    files.push({
+      path,
+      status: untracked ? "A" : status.trim() || "M",
+      additions: untracked ? countLines(`${root}/${path}`) : counts.additions,
+      deletions: untracked ? 0 : counts.deletions,
+    });
+  }
+
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return { repo: true, root, branch, ahead, behind, files };
+}
+
+function gitDiff(cwd: string, path: string) {
+  const top = git(["rev-parse", "--show-toplevel"], cwd);
+  if (top.code !== 0) return { ok: false, error: "当前目录不是 git 仓库" };
+  const root = top.out.trim();
+  const tracked = git(["ls-files", "--error-unmatch", "--", path], root).code === 0;
+  const result = tracked
+    ? git(["diff", "HEAD", "--", path], root)
+    : git(["diff", "--no-index", "--unified=3", "--", "/dev/null", path], root);
+  const patch = result.out;
+  if (!patch.trim()) {
+    return {
+      ok: true,
+      path,
+      patch: "",
+      truncated: false,
+      empty: tracked ? "该文件相对 HEAD 没有内容变化（可能只是权限位或已提交）。" : "",
+    };
+  }
+  const limit = 80_000;
+  return {
+    ok: true,
+    path,
+    patch: patch.length > limit ? patch.slice(0, limit) : patch,
+    truncated: patch.length > limit,
+  };
+}
+
 const server = Bun.serve<SocketData>({
   hostname: "127.0.0.1",
   port,
@@ -160,6 +282,18 @@ const server = Bun.serve<SocketData>({
 
     if (url.pathname === "/state") {
       return Response.json({ snapshot: loadSnapshot() });
+    }
+
+    if (url.pathname === "/git") {
+      const cwd = url.searchParams.get("cwd")?.trim() || workspace;
+      return Response.json(gitState(cwd));
+    }
+
+    if (url.pathname === "/git/diff") {
+      const cwd = url.searchParams.get("cwd")?.trim() || workspace;
+      const path = url.searchParams.get("path")?.trim();
+      if (!path) return Response.json({ ok: false, error: "缺少 path" }, { status: 400 });
+      return Response.json(gitDiff(cwd, path));
     }
 
     if (srv.upgrade(request, { data: { authed: true } })) return;
@@ -197,6 +331,33 @@ const server = Bun.serve<SocketData>({
           send(ws, {
             type: "save-error",
             message: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
+      if (payload.type === "git") {
+        const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
+        try {
+          send(ws, { type: "git-state", state: gitState(cwd) });
+        } catch (error) {
+          send(ws, {
+            type: "git-state",
+            state: { repo: false, files: [], error: error instanceof Error ? error.message : String(error) },
+          });
+        }
+        return;
+      }
+
+      if (payload.type === "git-diff") {
+        const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
+        const path = String((payload as { path?: string }).path ?? "");
+        try {
+          send(ws, { type: "git-diff", diff: path ? gitDiff(cwd, path) : { ok: false, error: "缺少 path" } });
+        } catch (error) {
+          send(ws, {
+            type: "git-diff",
+            diff: { ok: false, patch: "", truncated: false, error: error instanceof Error ? error.message : String(error) },
           });
         }
         return;

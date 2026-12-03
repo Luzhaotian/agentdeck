@@ -4,14 +4,16 @@ import {
   GitBranch,
   ListChecks,
   Loader2,
+  RefreshCw,
   Sparkles,
   Waypoints,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Block, Message, Session } from "../data";
 import { agents } from "../data";
 import { messageText } from "../lib/context";
+import { loadGitDiff, loadGitState, type GitDiff, type GitState } from "../lib/daemon";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
 
@@ -173,6 +175,21 @@ function ContextTab({
   );
 }
 
+const statusTone: Record<string, string> = {
+  A: "text-[#7fd4c1]",
+  M: "text-[#e6c07b]",
+  D: "text-[#f2a0a0]",
+  R: "text-[#9db4ff]",
+  U: "text-[#f2a0a0]",
+};
+
+function repoNotice(state: GitState | null, loading: boolean) {
+  if (loading) return "正在读取 git 状态…";
+  if (!state) return "读取 git 状态失败：agentd 没有响应。点右上角刷新重试。";
+  const detail = state.error ? "（" + state.error + "）" : "";
+  return "agentd 的工作目录不是 git 仓库" + detail + "，只能显示会话里的结构化变更。";
+}
+
 function ChangesTab({ messages }: { messages: Message[] }) {
   const diffs = useMemo(
     () =>
@@ -189,29 +206,193 @@ function ChangesTab({ messages }: { messages: Message[] }) {
     [messages],
   );
 
+  const [state, setState] = useState<GitState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [diff, setDiff] = useState<GitDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    const next = await loadGitState();
+    setState(next);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!selected) {
+      setDiff(null);
+      return;
+    }
+    let alive = true;
+    setDiffLoading(true);
+    void loadGitDiff(selected).then((result) => {
+      if (!alive) return;
+      setDiff(result);
+      setDiffLoading(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [selected]);
+
+  const files = state?.files ?? [];
+  const additions = files.reduce((sum, file) => sum + file.additions, 0);
+  const deletions = files.reduce((sum, file) => sum + file.deletions, 0);
+
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between px-1 text-[9.5px] text-white/30">
-        <span>结构化变更</span>
-        <span>{diffs.length} files</span>
+      <div className="flex items-center gap-1.5 px-1">
+        <GitBranch size={11} className="shrink-0 text-[#9db4ff]" />
+        <span className="min-w-0 flex-1 truncate text-[10px] text-white/55">
+          {state?.repo ? state.branch : "工作区"}
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            setSelected(null);
+            void refresh();
+          }}
+          title="刷新 git 状态"
+          className="flex h-5 w-5 items-center justify-center rounded text-white/25 transition hover:bg-white/[0.06] hover:text-white/60"
+        >
+          <RefreshCw size={10} className={loading ? "animate-spin" : undefined} />
+        </button>
       </div>
-      {diffs.length === 0 && (
+
+      {state?.repo ? (
+        <>
+          <div className="flex items-center gap-2 px-1 text-[9px] text-white/28">
+            <span>
+              {files.length} 个文件 · <span className="text-[#7fd4c1]">+{additions}</span>{" "}
+              <span className="text-[#f2a0a0]">−{deletions}</span>
+            </span>
+            {(state.ahead ?? 0) > 0 && <span>↑{state.ahead}</span>}
+            {(state.behind ?? 0) > 0 && <span>↓{state.behind}</span>}
+          </div>
+
+          {files.length === 0 ? (
+            <div className="rounded-[9px] border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 text-[9.5px] leading-relaxed text-white/25">
+              工作区是干净的。执行器改动文件后，这里会列出真实的 git 变更。
+            </div>
+          ) : (
+            <div className="space-y-[3px]">
+              {files.map((file) => {
+                const active = selected === file.path;
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => setSelected(active ? null : file.path)}
+                    className={cn(
+                      "flex w-full items-center gap-1.5 rounded-[7px] px-1.5 py-[5px] text-left transition",
+                      active ? "bg-white/[0.07]" : "hover:bg-white/[0.04]",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "w-[9px] shrink-0 font-mono text-[9px]",
+                        statusTone[file.status] ?? "text-white/35",
+                      )}
+                    >
+                      {file.status}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-white/55">
+                      {file.path}
+                    </span>
+                    <span className="shrink-0 text-[9px] text-[#7fd4c1]">+{file.additions}</span>
+                    <span className="shrink-0 text-[9px] text-[#f2a0a0]">−{file.deletions}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {selected && (
+            <div className="rounded-[9px] border border-white/[0.06] bg-black/25">
+              <div className="flex items-center gap-1.5 border-b border-white/[0.05] px-2 py-[5px]">
+                <FileCode2 size={10} className="shrink-0 text-white/30" />
+                <span className="min-w-0 flex-1 truncate font-mono text-[9px] text-white/40">
+                  {selected}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelected(null)}
+                  className="text-white/20 transition hover:text-white/60"
+                >
+                  <X size={10} />
+                </button>
+              </div>
+              <div className="max-h-[320px] overflow-auto px-1.5 py-1">
+                {diffLoading ? (
+                  <div className="flex items-center gap-1.5 py-1 text-[9px] text-white/25">
+                    <Loader2 size={10} className="animate-spin" />
+                    读取 patch…
+                  </div>
+                ) : !diff || !diff.ok ? (
+                  <div className="py-1 text-[9px] text-white/25">{diff?.error ?? "读取 diff 失败"}</div>
+                ) : diff.patch ? (
+                  <pre className="min-w-max font-mono text-[9.5px] leading-[1.6]">
+                    {diff.patch.split("\n").map((line, index) => {
+                      const added = line.startsWith("+") && !line.startsWith("+++");
+                      const removed = line.startsWith("-") && !line.startsWith("---");
+                      const hunk = line.startsWith("@@");
+                      return (
+                        <div
+                          key={index}
+                          className={cn(
+                            "whitespace-pre rounded-[2px] px-1",
+                            added && "bg-[#4bd6a8]/[0.08] text-[#8fe8ca]",
+                            removed && "bg-[#ff8080]/[0.07] text-[#ffb2b2]",
+                            hunk && "text-[#a7b9ff]",
+                            !added && !removed && !hunk && "text-white/38",
+                          )}
+                        >
+                          {line || " "}
+                        </div>
+                      );
+                    })}
+                  </pre>
+                ) : (
+                  <div className="py-1 text-[9px] text-white/25">{diff.empty || "没有可显示的差异"}</div>
+                )}
+                {diff?.truncated && (
+                  <div className="pt-1 text-[9px] text-white/20">patch 过长，已截断显示。</div>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
         <div className="rounded-[9px] border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 text-[9.5px] leading-relaxed text-white/25">
-          本轮还没有结构化 diff 卡片。执行器的改动目前以文本流返回，diff 卡片需要 CLI 提供 patch 事件后接入。
+          {repoNotice(state, loading)}
         </div>
       )}
-      {diffs.map((diff, index) => (
-        <div key={diff.file + index} className="glass-card rounded-[9px] px-2 py-[7px]">
-          <div className="flex items-center gap-1.5">
-            <FileCode2 size={11} className="shrink-0 text-white/28" />
-            <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-white/55">
-              {diff.file}
-            </span>
-            <span className="text-[9px] text-[#7fd4c1]">+{diff.additions}</span>
-            <span className="text-[9px] text-[#f2a0a0]">−{diff.deletions}</span>
+
+      <div className="mt-3 flex items-center justify-between px-1 text-[9.5px] text-white/30">
+        <span>会话内结构化变更</span>
+        <span>{diffs.length} files</span>
+      </div>
+      {diffs.length === 0 ? (
+        <div className="px-1 text-[9.5px] text-white/20">这一轮没有 diff 卡片</div>
+      ) : (
+        diffs.map((item, index) => (
+          <div key={item.file + index} className="glass-card rounded-[9px] px-2 py-[7px]">
+            <div className="flex items-center gap-1.5">
+              <FileCode2 size={11} className="shrink-0 text-white/28" />
+              <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-white/55">
+                {item.file}
+              </span>
+              <span className="text-[9px] text-[#7fd4c1]">+{item.additions}</span>
+              <span className="text-[9px] text-[#f2a0a0]">−{item.deletions}</span>
+            </div>
           </div>
-        </div>
-      ))}
+        ))
+      )}
 
       <div className="mt-3 flex items-center justify-between px-1 text-[9.5px] text-white/30">
         <span>工具调用</span>

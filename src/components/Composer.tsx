@@ -7,12 +7,27 @@ type Props = {
   agentId: string;
   model: string;
   busy: boolean;
+  branch?: string | null;
+  changedFiles?: number | null;
+  contextChars?: number;
+  contextBudget?: number;
   onSend: (text: string) => void;
   onCancel: () => void;
   onOpenHandoff: () => void;
 };
 
-export function Composer({ agentId, model, busy, onSend, onCancel, onOpenHandoff }: Props) {
+export function Composer({
+  agentId,
+  model,
+  busy,
+  branch,
+  changedFiles,
+  contextChars,
+  contextBudget,
+  onSend,
+  onCancel,
+  onOpenHandoff,
+}: Props) {
   const [value, setValue] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -36,11 +51,21 @@ export function Composer({ agentId, model, busy, onSend, onCancel, onOpenHandoff
       <div className="mx-auto w-full max-w-[780px]">
         <div className="mb-2 flex items-center gap-1.5 text-[9.5px] text-white/25">
           <span className="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-[1px]">
-            agentdeck / main
+            agentdeck / {branch ?? "main"}
           </span>
-          <span>·</span>
-          <span>2 files changed</span>
-          <span className="ml-auto">上下文 38.2k / 200k</span>
+          {typeof changedFiles === "number" && changedFiles > 0 && (
+            <>
+              <span>·</span>
+              <span>
+                {changedFiles} {changedFiles === 1 ? "file" : "files"} changed
+              </span>
+            </>
+          )}
+          {typeof contextChars === "number" && typeof contextBudget === "number" && (
+            <span className="ml-auto">
+              上下文 {contextChars.toLocaleString()} / {contextBudget.toLocaleString()} 字符
+            </span>
+          )}
         </div>
 
         <div className="composer-glass rounded-[18px] p-2.5">
