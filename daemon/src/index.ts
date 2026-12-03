@@ -36,6 +36,60 @@ const token = process.env.AGENTD_TOKEN ?? crypto.randomUUID();
 const port = Number(process.env.AGENTD_PORT ?? 0);
 const workspace = process.env.AGENTD_CWD?.trim() || process.cwd();
 
+// A packaged .app started from Finder never sees the login shell's PATH — macOS
+// hands GUI processes /usr/bin:/bin:/usr/sbin:/sbin only — so Homebrew, npm,
+// pipx and cargo binaries would all look "not installed". Merge the login
+// shell's PATH (and the usual toolchain dirs) in before any Bun.which() runs.
+function loginShellPath(): string[] {
+  const shell = process.env.SHELL?.trim();
+  if (!shell) return [];
+  try {
+    const proc = Bun.spawnSync({
+      cmd: [shell, "-lic", 'printf %s "$PATH"'],
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 4000,
+    });
+    const text = (proc.stdout?.toString() || "").trim();
+    return text ? text.split(":").filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function ensurePath() {
+  const home = homedir();
+  const candidates = [
+    ...(process.env.PATH?.split(":") ?? []),
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+    join(home, ".local/bin"),
+    join(home, ".bun/bin"),
+    join(home, ".cargo/bin"),
+    join(home, ".volta/bin"),
+    join(home, ".npm-global/bin"),
+    join(home, "bin"),
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    ...loginShellPath(),
+  ];
+  const merged: string[] = [];
+  for (const dir of candidates) {
+    if (dir && !merged.includes(dir)) merged.push(dir);
+  }
+  process.env.PATH = merged.join(":");
+}
+ensurePath();
+
+// Bun.which() reads PATH once at startup, so the augmented value has to be
+// handed to it explicitly on every lookup.
+const SEARCH_PATH = process.env.PATH ?? "";
+
 const dbPath =
   process.env.AGENTD_DB ??
   join(homedir(), "Library", "Application Support", "AgentDeck", "agentdeck.db");
@@ -352,8 +406,8 @@ function readAuth(binaryPath: string, authArgs?: string[]): "ok" | "missing" | "
 function detectAgents() {
   const agents: DetectedAgent[] = AGENT_PROBES.map((probe) => {
     const resolved =
-      Bun.which(probe.binary) ??
-      (probe.alternate ? Bun.which(probe.alternate) : null);
+      Bun.which(probe.binary, { PATH: SEARCH_PATH }) ??
+      (probe.alternate ? Bun.which(probe.alternate, { PATH: SEARCH_PATH }) : null);
     if (!resolved) {
       return {
         id: probe.id,
