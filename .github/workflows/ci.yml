@@ -38,20 +38,21 @@ jobs:
           bun-version: latest
       - name: Compile the Linux sidecar
         run: bun build --compile --target=bun-linux-x64 daemon/src/index.ts --outfile /tmp/agentd
-      - name: Boot it and hit /health + /agents
+      # All checks live in one step on purpose: the sidecar exits as soon as its
+      # parent goes away (orphan watchdog), so it cannot survive into a later step.
+      - name: Boot it, then verify health, auth and detection
         run: |
           AGENTD_PORT=18099 AGENTD_TOKEN=ci-token AGENTD_DB=/tmp/ci.db /tmp/agentd &
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:18099/health > /tmp/health.json; then break; fi
             sleep 0.5
           done
-          cat /tmp/health.json
-          echo
+          cat /tmp/health.json; echo
           curl -sf -H 'Authorization: Bearer ci-token' http://127.0.0.1:18099/agents > /tmp/agents.json
           python3 -c 'import json;d=json.load(open("/tmp/agents.json"));print("agents probed:", [a["id"] for a in d["agents"]]);print("workspace:", d["env"]["workspace"])'
-      - name: Reject an unauthenticated /agents request
-        run: |
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/agents)" = "401"
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/agents)
+          echo "unauthenticated /agents -> $code"
+          test "$code" = "401"
 
   rust:
     name: Rust (cargo check)
