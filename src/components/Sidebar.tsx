@@ -63,7 +63,7 @@ export function Sidebar({
         collapsed ? "w-[72px]" : "w-[262px]",
       )}
     >
-      <div data-tauri-drag-region className="h-[52px] shrink-0" />
+      <div data-tauri-drag-region="deep" className="h-[52px] shrink-0" />
 
       <div className={cn("flex items-center gap-2 px-3", collapsed && "justify-center px-0")}>
         <div className="flex h-[27px] w-[27px] shrink-0 items-center justify-center rounded-[8px] bg-gradient-to-br from-[#9db4ff] via-[#b48cff] to-[#7fd4c1] text-[#0b0c12] shadow-[0_6px_18px_rgba(143,168,255,0.28)]">

@@ -24,7 +24,7 @@ export function Titlebar({
 }: Props) {
   return (
     <header
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
       className="relative z-30 flex h-[52px] shrink-0 items-center gap-3 border-b border-white/[0.055] titlebar-glass px-4"
     >
       <div className="min-w-0">
