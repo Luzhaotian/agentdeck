@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    name: Unsigned DMG (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - run: npm ci
+      - name: Compile the sidecar for the bundle
+        run: bash scripts/build-sidecar.sh
+
+      - name: Build the app and attach it to the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "AgentDeck ${{ github.ref_name }}"
+          releaseBody: |
+            Unsigned macOS build (`aarch64`, macOS 13+).
+
+            First launch: right-click the app -> Open, or run
+            `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`.
+
+            Not notarized yet: signing needs an Apple Developer ID.
+          releaseDraft: true
+          prerelease: false
+          args: --target aarch64-apple-darwin
+
+      - name: Keep the DMG as a workflow artifact too
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentDeck-dmg
+          path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14

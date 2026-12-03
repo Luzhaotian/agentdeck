@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web (tsc + vite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+          retention-days: 7
+
+  sidecar:
+    name: Sidecar (bun compile + smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Compile the Linux sidecar
+        run: bun build --compile --target=bun-linux-x64 daemon/src/index.ts --outfile /tmp/agentd
+      - name: Boot it and hit /health + /agents
+        run: |
+          AGENTD_PORT=18099 AGENTD_TOKEN=ci-token AGENTD_DB=/tmp/ci.db /tmp/agentd &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18099/health > /tmp/health.json; then break; fi
+            sleep 0.5
+          done
+          cat /tmp/health.json
+          echo
+          curl -sf -H 'Authorization: Bearer ci-token' http://127.0.0.1:18099/agents > /tmp/agents.json
+          python3 -c 'import json;d=json.load(open("/tmp/agents.json"));print("agents probed:", [a["id"] for a in d["agents"]]);print("workspace:", d["env"]["workspace"])'
+      - name: Reject an unauthenticated /agents request
+        run: |
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/agents)" = "401"
+
+  rust:
+    name: Rust (cargo check)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build the sidecar Tauri will bundle
+        run: bash scripts/build-sidecar.sh
+      - run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets

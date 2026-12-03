@@ -1,5 +1,8 @@
 # AgentDeck
 
+[![CI](https://github.com/Luzhaotian/agentdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/Luzhaotian/agentdeck/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-4bd6a8.svg)](LICENSE)
+
 A macOS command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands.
 
 > Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, and the `变更` tab reads the real working tree from git. Approvals, git worktrees and the ACP adapters (Qoder / OpenCode) are still missing.
@@ -57,6 +60,20 @@ agentdeck/
 ├── src-tauri/           Rust shell, vibrancy, sidecar supervision, bundle config
 ├── scripts/             build-sidecar.sh, make-icon.py
 └── vite.config.ts       dev server on :1420
+```
+
+## CI and releases
+
+`.github/workflows/ci.yml` runs on every push to `main` and every PR, in three jobs:
+
+1. **web** — `npm ci` + `npm run build` (`tsc --noEmit` and the Vite bundle), uploading `dist`.
+2. **sidecar** — compiles `daemon/src/index.ts` to a Linux binary with Bun, boots it, asserts `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one.
+3. **rust** — `cargo check --all-targets` on `src-tauri` with a warm cache, after building the sidecar Tauri will bundle.
+
+`.github/workflows/release.yml` runs on a `v*` tag: it builds an **unsigned** arm64 DMG and attaches it to a draft release. Signing and notarization need an Apple Developer ID, so those secrets are unused for now — unsigned means Gatekeeper wants a right-click → Open (or `xattr -dr com.apple.quarantine`).
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0     # triggers the release job
 ```
 
 ## Run
