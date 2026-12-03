@@ -358,12 +358,17 @@ export default function App() {
   useEffect(() => {
     if (pending[activeId]) return;
     let alive = true;
-    void loadGitState().then((state) => {
-      if (!alive || !state?.repo) return;
-      setGit({ branch: state.branch ?? "", count: state.files.length });
-    });
+    const run = () => {
+      void loadGitState().then((state) => {
+        if (!alive || !state?.repo) return;
+        setGit({ branch: state.branch ?? "", count: state.files.length });
+      });
+    };
+    run();
+    const timer = window.setInterval(run, 15000);
     return () => {
       alive = false;
+      window.clearInterval(timer);
     };
   }, [pending, activeId, messages]);
 
