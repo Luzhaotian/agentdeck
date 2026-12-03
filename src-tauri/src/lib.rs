@@ -18,19 +18,47 @@ pub struct DaemonState {
     child: Mutex<Option<Child>>,
 }
 
+/// The Rust target triple this build runs on, matching what
+/// `scripts/build-sidecar.sh` names the compiled sidecar.
+fn host_triple() -> String {
+    let arch = std::env::consts::ARCH;
+    let suffix = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        "windows" => "pc-windows-msvc",
+        _ => "unknown-linux-gnu",
+    };
+    format!("{arch}-{suffix}")
+}
+
+/// Candidate sidecar file names, most specific first. Tauri copies the
+/// `externalBin` entry next to the app binary as plain `agentd` (plus `.exe`
+/// on Windows), while a dev build keeps the target-triple suffix.
+fn sidecar_names() -> Vec<String> {
+    let triple_name = format!("agentd-{}", host_triple());
+    if cfg!(windows) {
+        vec![format!("{triple_name}.exe"), "agentd.exe".to_string()]
+    } else {
+        vec![triple_name, "agentd".to_string()]
+    }
+}
+
 fn sidecar_path() -> Option<PathBuf> {
+    let names = sidecar_names();
+
     if cfg!(debug_assertions) {
-        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("binaries")
-            .join("agentd-aarch64-apple-darwin");
-        if dev.exists() {
-            return Some(dev);
+        if let Some(name) = names.first() {
+            let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries")
+                .join(name);
+            if dev.exists() {
+                return Some(dev);
+            }
         }
     }
 
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    for name in ["agentd", "agentd-aarch64-apple-darwin"] {
+    for name in &names {
         let candidate = dir.join(name);
         if candidate.exists() {
             return Some(candidate);
@@ -61,14 +89,23 @@ fn workspace_root() -> PathBuf {
 
 fn start_daemon() -> Option<(DaemonInfo, Child)> {
     let path = sidecar_path()?;
-    let mut child = Command::new(path)
+    let mut command = Command::new(path);
+    command
         .env("AGENTD_PORT", "0")
         .env("AGENTD_CWD", workspace_root())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::inherit());
+
+    // Windows would otherwise flash a console window for the whole session.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = command.spawn().ok()?;
 
     let stdout = child.stdout.take()?;
     let mut reader = BufReader::new(stdout);
@@ -107,6 +144,17 @@ pub fn run() {
                         None,
                         Some(16.0),
                     );
+                }
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                use window_vibrancy::{apply_acrylic, apply_mica};
+                if let Some(window) = app.get_webview_window("main") {
+                    // Mica needs Windows 11; acrylic covers Windows 10 1809+.
+                    if apply_mica(&window, None).is_err() {
+                        let _ = apply_acrylic(&window, Some((16, 16, 20, 190)));
+                    }
                 }
             }
 

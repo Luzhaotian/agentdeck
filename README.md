@@ -3,16 +3,28 @@
 [![CI](https://github.com/Luzhaotian/agentdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/Luzhaotian/agentdeck/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4bd6a8.svg)](LICENSE)
 
-A macOS command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands.
+A command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands. Runs on **macOS, Windows and Linux**.
 
 > Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, and the `变更` tab reads the real working tree from git. Approvals, git worktrees and the ACP adapters (Qoder / OpenCode) are still missing.
 
+## Screenshots
+
+![Sessions grouped by the executors actually installed on this machine](docs/session.png)
+
+The sidebar is a probe result, not a list: the installed CLIs with their real versions, a yellow **未登录** badge plus a disabled `+` for a CLI that is installed but logged out, and a greyed "未检测到" row for the rest. The footer shows the live host and the number of detected executors.
+
+![Real git changes for the workspace the agent runs in](docs/changes.png)
+
+![Clicking a file opens the actual unified patch](docs/patch.png)
+
+The `变更` tab runs `git status` / `git diff` in the sidecar's workspace: branch, ahead/behind, per-file additions and deletions, and a click-through colored patch.
+
 ## Stack
 
-- **Shell**: Tauri 2 (Rust) with native macOS vibrancy (`NSVisualEffectMaterial::UnderWindowBackground`)
+- **Shell**: Tauri 2 (Rust) — native macOS vibrancy (`NSVisualEffectMaterial::UnderWindowBackground`) and Windows Mica/Acrylic, falling back to the plain glass CSS on Linux
 - **UI**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4, hand-rolled glass components, lucide icons
 - **Daemon**: Bun HTTP + WebSocket sidecar (`daemon/src/index.ts`), token-authenticated on 127.0.0.1
-- **Target**: macOS 13+, Developer ID signed and notarized DMG (not Mac App Store)
+- **Targets**: macOS 13+ (arm64/x64), Windows 10+ (x64, NSIS), Linux (x64, deb/AppImage)
 
 ## Architecture
 
@@ -67,14 +79,24 @@ agentdeck/
 `.github/workflows/ci.yml` runs on every push to `main` and every PR, in three jobs:
 
 1. **web** — `npm ci` + `npm run build` (`tsc --noEmit` and the Vite bundle), uploading `dist`.
-2. **sidecar** — compiles `daemon/src/index.ts` to a Linux binary with Bun, boots it, asserts `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one.
-3. **rust** — `cargo check --all-targets` on `src-tauri` with a warm cache, after building the sidecar Tauri will bundle.
+2. **sidecar** — a matrix over `ubuntu-latest`, `macos-latest` and `windows-latest`: compile `daemon/src/index.ts` with Bun for the host, boot it, assert `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one. All of that lives in a single step on purpose: the sidecar exits as soon as its parent goes away, so it cannot survive into a later step.
+3. **rust** — `cargo check --all-targets` on `src-tauri`, matrix over macOS, Windows and Ubuntu 22.04 (with the Qt/WebKitGTK dev packages installed), after building the sidecar Tauri will bundle.
 
-`.github/workflows/release.yml` runs on a `v*` tag: it builds an **unsigned** arm64 DMG and attaches it to a draft release. Signing and notarization need an Apple Developer ID, so those secrets are unused for now — unsigned means Gatekeeper wants a right-click → Open (or `xattr -dr com.apple.quarantine`).
+`.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (`macos-13`), Windows x64 (NSIS) and Linux x64 (deb + AppImage) — attaching each bundle to the GitHub release. All of them are **unsigned**: macOS needs an Apple Developer ID for Gatekeeper, Windows needs a code-signing certificate for SmartScreen. Until then, right-click → Open (or `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`) on macOS, "More info → Run anyway" on Windows.
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0     # triggers the release job
+git tag v0.2.0 && git push origin v0.2.0     # triggers the release job for all four targets
 ```
+
+## Cross-platform notes
+
+The sidecar and the Rust shell both adapt at runtime instead of assuming POSIX:
+
+- **Sidecar binary name.** `scripts/build-sidecar.sh` maps the host (or an explicit `AGENTD_TARGET`) to a Bun target and writes `src-tauri/binaries/agentd-<triple>` — with `.exe` on Windows. The Rust shell derives the same triple at compile time (`host_triple()` in `src-tauri/src/lib.rs`) and falls back to `agentd[.exe]`.
+- **Data directory.** Sessions live in `~/Library/Application Support/AgentDeck/agentdeck.db` on macOS, `%APPDATA%\\AgentDeck` on Windows and `$XDG_DATA_HOME/AgentDeck` (or `~/.local/share/AgentDeck`) on Linux; `AGENTD_DB` overrides all three.
+- **Finding CLIs.** A GUI launch inherits a minimal `PATH` on every platform, so `ensurePath()` merges the usual toolchain directories (Homebrew, `~/.local/bin`, `~/.bun/bin`, `%APPDATA%\\npm`, `WindowsApps`, `scoop\\shims`, …) and, on POSIX, asks the login shell for the rest. `Bun.which()` snapshots `PATH` at startup, so every lookup passes the refreshed value explicitly.
+- **Windows launchers.** `claude`, `codex` and friends usually ship as `.cmd` shims, which `CreateProcess` cannot start directly; `execArgv()` routes those through `cmd.exe /d /s /c`. The daemon is spawned with `CREATE_NO_WINDOW` so no console flashes on every launch.
+- **Chrome.** macOS gets vibrancy, Windows tries Mica and falls back to Acrylic, Linux keeps the CSS glass.
 
 ## Run
 
@@ -110,10 +132,10 @@ source "$HOME/.cargo/env"
 ```bash
 npm run build          # type-check + vite build
 npm run daemon:build   # bun compile -> src-tauri/binaries/agentd-<triple>
-npm run tauri build    # .app + .dmg in src-tauri/target/release/bundle
+npm run tauri build    # .app/.dmg (macOS), .exe/.msi (Windows), .deb/.AppImage (Linux)
 ```
 
-`src-tauri/binaries/` is gitignored; run `npm run daemon:build` before `tauri build` (the `externalBin` entry expects `binaries/agentd-<triple>`).
+`src-tauri/binaries/` is gitignored; run `npm run daemon:build` before `tauri build` (the `externalBin` entry expects `binaries/agentd-<triple>`). Cross-compiling the sidecar from another host works too, since Bun can emit other platforms' binaries: `AGENTD_TARGET=x86_64-pc-windows-msvc npm run daemon:build`.
 
 Signing and notarization are configured through `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`; `src-tauri/Entitlements.plist` already carries the JIT entitlements the Bun sidecar needs.
 
@@ -152,6 +174,7 @@ Two gotchas worth knowing:
 4. ~~Cancel button that kills the child process and keeps the partial answer.~~
 5. ~~Git-backed diff/review pane (real `git status`/`git diff`, clickable patch, live composer footer).~~
 6. ~~Real executor detection (PATH + version + login probe) instead of a hardcoded sidebar.~~
-7. Approval bus (`session/request_permission`) and per-run git worktrees.
-8. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.
-9. Sign, notarize, staple, ship a DMG and a Homebrew cask.
+7. ~~Cross-platform builds: Windows and Linux sidecars, a CI matrix and release artifacts for four targets.~~
+8. Approval bus (`session/request_permission`) and per-run git worktrees. The bus needs a channel that can answer a permission request mid-turn — `claude -p` has none, so it only becomes real together with the ACP adapter below (or the Agent SDK's `canUseTool`).
+9. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.
+10. Sign, notarize, staple, ship a DMG and a Homebrew cask.

@@ -41,6 +41,7 @@ const workspace = process.env.AGENTD_CWD?.trim() || process.cwd();
 // pipx and cargo binaries would all look "not installed". Merge the login
 // shell's PATH (and the usual toolchain dirs) in before any Bun.which() runs.
 function loginShellPath(): string[] {
+  if (process.platform === "win32") return [];
   const shell = process.env.SHELL?.trim();
   if (!shell) return [];
   try {
@@ -60,39 +61,93 @@ function loginShellPath(): string[] {
 
 function ensurePath() {
   const home = homedir();
+  const sep = process.platform === "win32" ? ";" : ":";
+  const platformDirs =
+    process.platform === "win32"
+      ? [
+          join(home, "AppData", "Roaming", "npm"),
+          join(home, "AppData", "Local", "Microsoft", "WindowsApps"),
+          join(home, ".bun", "bin"),
+          join(home, ".cargo", "bin"),
+          join(home, ".local", "bin"),
+          join(home, "scoop", "shims"),
+          "C:\\Program Files\\nodejs",
+        ]
+      : [
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/local/sbin",
+          join(home, ".local/bin"),
+          join(home, ".bun/bin"),
+          join(home, ".cargo/bin"),
+          join(home, ".volta/bin"),
+          join(home, ".npm-global/bin"),
+          join(home, "bin"),
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin",
+        ];
   const candidates = [
-    ...(process.env.PATH?.split(":") ?? []),
-    "/opt/homebrew/bin",
-    "/opt/homebrew/sbin",
-    "/usr/local/bin",
-    "/usr/local/sbin",
-    join(home, ".local/bin"),
-    join(home, ".bun/bin"),
-    join(home, ".cargo/bin"),
-    join(home, ".volta/bin"),
-    join(home, ".npm-global/bin"),
-    join(home, "bin"),
-    "/usr/bin",
-    "/bin",
-    "/usr/sbin",
-    "/sbin",
+    ...(process.env.PATH?.split(sep) ?? []),
+    ...platformDirs,
     ...loginShellPath(),
   ];
   const merged: string[] = [];
   for (const dir of candidates) {
     if (dir && !merged.includes(dir)) merged.push(dir);
   }
-  process.env.PATH = merged.join(":");
+  process.env.PATH = merged.join(sep);
 }
 ensurePath();
 
 // Bun.which() reads PATH once at startup, so the augmented value has to be
 // handed to it explicitly on every lookup.
 const SEARCH_PATH = process.env.PATH ?? "";
+const IS_WINDOWS = process.platform === "win32";
 
-const dbPath =
-  process.env.AGENTD_DB ??
-  join(homedir(), "Library", "Application Support", "AgentDeck", "agentdeck.db");
+/** npm and friends install shims, not binaries, on Windows. */
+function binaryCandidates(name: string) {
+  return IS_WINDOWS ? [name, `${name}.exe`, `${name}.cmd`, `${name}.bat`] : [name];
+}
+
+/** Absolute path of a CLI, or null when it is not on PATH. */
+function resolveBinary(name: string): string | null {
+  for (const candidate of binaryCandidates(name)) {
+    const found = Bun.which(candidate, { PATH: SEARCH_PATH });
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Bun.spawn cannot exec a .cmd/.bat shim directly, and on Windows most agent
+ * CLIs are exactly that. Route those through cmd.exe, which also means the
+ * arguments need to be plain (no shell metacharacters) — they are.
+ */
+function execArgv(argv: string[]): string[] {
+  if (!IS_WINDOWS) return argv;
+  const [head, ...rest] = argv;
+  if (/\.(cmd|bat)$/i.test(head)) return ["cmd.exe", "/d", "/s", "/c", head, ...rest];
+  return argv;
+}
+
+// Where the snapshot lives, per platform convention. Earlier builds hardcoded
+// the macOS path, which left Windows and Linux with no writable directory.
+function appDataDir() {
+  if (process.platform === "darwin") {
+    return join(homedir(), "Library", "Application Support", "AgentDeck");
+  }
+  if (process.platform === "win32") {
+    const base = process.env.APPDATA?.trim() || join(homedir(), "AppData", "Roaming");
+    return join(base, "AgentDeck");
+  }
+  const base = process.env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share");
+  return join(base, "AgentDeck");
+}
+
+const dbPath = process.env.AGENTD_DB ?? join(appDataDir(), "agentdeck.db");
 
 let db: Database | null = null;
 try {
@@ -215,7 +270,7 @@ type GitFile = { path: string; status: string; additions: number; deletions: num
 function git(args: string[], cwd: string) {
   try {
     const proc = Bun.spawnSync({
-      cmd: ["git", "-C", cwd, ...args],
+      cmd: execArgv([resolveBinary("git") ?? "git", "-C", cwd, ...args]),
       cwd,
       stdin: "ignore",
       stdout: "pipe",
@@ -406,8 +461,8 @@ function readAuth(binaryPath: string, authArgs?: string[]): "ok" | "missing" | "
 function detectAgents() {
   const agents: DetectedAgent[] = AGENT_PROBES.map((probe) => {
     const resolved =
-      Bun.which(probe.binary, { PATH: SEARCH_PATH }) ??
-      (probe.alternate ? Bun.which(probe.alternate, { PATH: SEARCH_PATH }) : null);
+      resolveBinary(probe.binary) ??
+      (probe.alternate ? resolveBinary(probe.alternate) : null);
     if (!resolved) {
       return {
         id: probe.id,
@@ -621,9 +676,14 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
+      // Resolve to an absolute path first: a Windows .cmd shim cannot be exec'd
+      // by name, and a GUI-launched app has no shell to expand it.
+      const resolved = resolveBinary(command.args[0]);
+      if (resolved) command.args[0] = resolved;
+
       send(ws, { type: "started", agent: command.label, cwd });
 
-      const proc = Bun.spawn(command.args, {
+      const proc = Bun.spawn(execArgv(command.args), {
         cwd,
         // Claude Code reads stdin as extra prompt text and blocks until EOF,
         // so never hand it a pipe that stays open for the life of the app.
