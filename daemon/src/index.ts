@@ -13,6 +13,29 @@ type SocketData = {
   cancelled?: boolean;
 };
 
+type PendingPermission = {
+  /** The socket whose turn is parked; closing it refuses the request. */
+  socket: Bun.ServerWebSocket<SocketData>;
+  resolve: (optionId: string | null) => void;
+};
+
+/**
+ * Permission requests waiting for an answer. This has to live outside the socket
+ * because the reply arrives on its own short-lived connection — the streaming
+ * socket is parked inside the ACP turn and cannot answer itself.
+ */
+const pendingPermissions = new Map<number, PendingPermission>();
+let permissionSeq = 0;
+
+/** Answers every outstanding request owned by this socket with "refused". */
+function refusePending(ws: Bun.ServerWebSocket<SocketData>) {
+  for (const [id, entry] of Array.from(pendingPermissions)) {
+    if (entry.socket !== ws) continue;
+    pendingPermissions.delete(id);
+    entry.resolve(null);
+  }
+}
+
 type PromptPayload = {
   type: "prompt";
   text?: string;
@@ -731,7 +754,20 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
+      if (payload.type === "permission-reply") {
+        const id = Number((payload as { id?: number }).id);
+        const optionId = (payload as { optionId?: string | null }).optionId ?? null;
+        const entry = pendingPermissions.get(id);
+        if (entry) {
+          pendingPermissions.delete(id);
+          entry.resolve(optionId ? String(optionId) : null);
+        }
+        send(ws, { type: "permission-ack", id, answered: Boolean(entry) });
+        return;
+      }
+
       if (payload.type === "cancel") {
+        refusePending(ws);
         if (ws.data.acp) {
           const acp = ws.data.acp;
           ws.data.acp = undefined;
@@ -800,17 +836,49 @@ const server = Bun.serve<SocketData>({
             send(ws, { type: "chunk", text: `\n\n· 工具调用：${title}\n` });
           },
           onPermission: async (request) => {
-            if (!payload.autoApprove) {
-              send(ws, {
-                type: "chunk",
-                text: `\n\n⚠️ ${request.title}：自动批准未开启，这一条按拒绝处理。\n`,
-              });
-              return null;
+            if (payload.autoApprove) {
+              const allow =
+                request.options.find((option) => option.kind?.startsWith("allow")) ?? request.options[0];
+              send(ws, { type: "chunk", text: `\n\n✓ 自动批准：${request.title}\n` });
+              return allow?.optionId ?? null;
             }
-            const allow =
-              request.options.find((option) => option.kind?.startsWith("allow")) ?? request.options[0];
-            send(ws, { type: "chunk", text: `\n\n✓ 自动批准：${request.title}\n` });
-            return allow?.optionId ?? null;
+
+            // ACP is the only channel where a decision can reach the agent in the
+            // middle of a turn, so an unanswered request goes to the window and
+            // waits; the turn stays parked until the user picks something.
+            const id = ++permissionSeq;
+            const options = request.options.map((option) => ({
+              optionId: option.optionId,
+              name: option.name,
+              kind: option.kind ?? "",
+            }));
+            const answer = await new Promise<string | null>((resolve) => {
+              const settle = (optionId: string | null) => {
+                clearTimeout(timer);
+                pendingPermissions.delete(id);
+                resolve(optionId);
+              };
+              // Nobody answers (window closed, user walked away): refuse rather
+              // than hang the turn forever.
+              const timer = setTimeout(() => settle(null), 180_000);
+              pendingPermissions.set(id, { socket: ws, resolve: settle });
+              send(ws, {
+                type: "permission",
+                id,
+                title: request.title,
+                kind: request.kind ?? "",
+                options,
+              });
+            });
+
+            if (ws.data.cancelled) return null;
+            send(ws, {
+              type: "chunk",
+              text: answer
+                ? `\n\n✓ 已允许：${request.title}\n`
+                : `\n\n⚠️ 已拒绝：${request.title}\n`,
+            });
+            return answer;
           },
         });
         ws.data.acp = client;
@@ -974,6 +1042,7 @@ const server = Bun.serve<SocketData>({
       }
     },
     close(ws) {
+      refusePending(ws);
       ws.data.child?.kill();
       ws.data.child = undefined;
       ws.data.acp?.kill();

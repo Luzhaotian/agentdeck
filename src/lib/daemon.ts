@@ -6,11 +6,22 @@ export type DaemonInfo = {
   token: string;
 };
 
+export type PermissionOption = { optionId: string; name: string; kind: string };
+
+export type PermissionRequest = {
+  id: number;
+  title: string;
+  kind: string;
+  options: PermissionOption[];
+};
+
 export type PromptHandlers = {
   onChunk: (text: string) => void;
   onDone: () => void;
   onError: (message: string) => void;
   onMeta?: (meta: { model?: string; cwd?: string }) => void;
+  /** An ACP agent is parked waiting for an approval; the turn does not move until it is answered. */
+  onPermission?: (request: PermissionRequest) => void;
 };
 
 export type PromptOptions = {
@@ -274,6 +285,22 @@ export async function removeWorktree(
 }
 
 /**
+ * Answers an ACP permission request. `null` refuses. This is a separate short
+ * socket because the request arrives on the streaming one, which stays parked.
+ */
+export async function replyPermission(
+  id: number,
+  optionId: string | null,
+): Promise<boolean> {
+  const reply = await wsRequest<{ answered: boolean }>(
+    { type: "permission-reply", id, optionId },
+    "permission-ack",
+    5000,
+  );
+  return reply?.answered === true;
+}
+
+/**
  * Opens a short-lived WebSocket to agentd for one prompt and streams chunks.
  * Resolves with a disposer that cancels the stream.
  */
@@ -323,7 +350,17 @@ export async function promptDaemon(
   };
 
   socket.onmessage = (event) => {
-    let payload: { type?: string; text?: string; message?: string; model?: string; cwd?: string };
+    let payload: {
+      type?: string;
+      text?: string;
+      message?: string;
+      model?: string;
+      cwd?: string;
+      id?: number;
+      title?: string;
+      kind?: string;
+      options?: PermissionOption[];
+    };
     try {
       payload = JSON.parse(String(event.data));
     } catch {
@@ -333,6 +370,13 @@ export async function promptDaemon(
       handlers.onChunk(String(payload.text ?? ""));
     } else if (payload.type === "meta") {
       handlers.onMeta?.({ model: payload.model, cwd: payload.cwd });
+    } else if (payload.type === "permission") {
+      handlers.onPermission?.({
+        id: Number(payload.id ?? 0),
+        title: String(payload.title ?? "权限请求"),
+        kind: String(payload.kind ?? ""),
+        options: payload.options ?? [],
+      });
     } else if (payload.type === "done") {
       if (settled) return;
       settled = true;

@@ -5,7 +5,7 @@
 
 A command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands. Runs on **macOS, Windows and Linux**.
 
-> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, the `变更` tab reads the real working tree from git, and any session can run in its own git worktree on an `agentdeck/run-*` branch. Approvals are still a coarse opt-in switch, and the ACP adapters (Qoder / OpenCode) are still missing.
+> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, the `变更` tab reads the real working tree from git, and any session can run in its own git worktree on an `agentdeck/run-*` branch. Approval requests from ACP agents become a card you answer mid-turn, the ACP adapters for Qoder and OpenCode are in, and the CLI backends still run behind a single 自动批准 switch.
 
 ## Screenshots
 
@@ -71,14 +71,32 @@ A session can be pinched off into its own git worktree so a risky turn never tou
 - **Clean-tree guard.** Disabling calls `{type:"worktree-remove"}`; the sidecar refuses while `git status --porcelain` in that worktree is non-empty, answering `工作树里还有 N 个未提交的改动（…）。先提交或丢弃，再退出隔离。` so a click can never silently drop an agent's work. Once the tree is clean it runs `worktree remove --force`, `worktree prune` and `branch -D`.
 - Verified end to end: a prompt told the agent to write a file, the file appeared only inside the worktree, the session survived a restart still pointing at it, exit was refused while dirty and succeeded after committing.
 
-## Approvals today
+## Approvals
+
+There are two different situations, and only one of them can be answered while a turn is running.
+
+### ACP agents: a real per-request approval
+
+ACP agents send `session/request_permission` in the middle of a turn, which is a request/response pair — the agent parks until it is answered. The daemon forwards it to the window as a `permission` event and blocks; the window shows an approval card above the composer with the options the agent offered (`允许 / allow_once`, `拒绝 / reject_once` …), and the answer goes back over a separate short socket as `permission-reply`. The streaming socket cannot answer for itself: it is inside the parked turn.
+
+Details that are not obvious from the outside:
+
+- The pending request lives in a daemon-wide map, not on the socket, because the reply arrives on a different connection.
+- 180s with no answer counts as a refusal, and closing the window refuses everything it owns, so a parked turn can never leak a child process.
+- Cancelling a turn while a card is up refuses the request first and then cancels the turn.
+- With 自动批准 on, the card never appears: the daemon picks the first `allow_*` option itself.
+- Verified against the mock agent both ways: allow → `✓ 已允许：运行 ls -l` … `done(end_turn)`; refuse → `⚠️ 已拒绝：运行 ls -l` … `done(refusal)` (`scripts/approval-probe.ts`).
+
+### CLI backends: one explicit switch
 
 `claude -p` has no channel to answer a permission request mid-turn, so there is nothing to click while a turn is running. The composer therefore has one explicit switch instead:
 
 - **Off (default).** The CLI runs with `--permission-mode acceptEdits`. File edits (the `Write` / `Edit` tools) and read-only Bash (`git log`, `git status`) go through; any mutating command (`git add`, `git commit`, `touch`) is denied, and the agent can only tell the user "提交操作被权限系统拦截了 … 需要你手动批准才能执行". That was measured, not assumed.
 - **On (自动批准).** The CLI gets `--dangerously-skip-permissions` for every turn of this app run, so Bash, git and tests actually run. Verified end to end: with the switch on, a turn asking for `touch autoapprove-ok.txt && ls -l autoapprove-ok.txt` returned the real `ls` line (`-rw-r--r--@ 1 luzhaotian staff 0 Dec 3 22:46 autoapprove-ok.txt`) and the file existed on disk.
 
-The switch is deliberately not persisted: a fresh launch is always back to edits-only, because this is the one setting that lets an agent run arbitrary commands, and it should never be inherited silently from a previous window. When the ACP adapters land, this switch is what the real approval bus (`session/request_permission`) will replace.
+The switch is deliberately not persisted: a fresh launch is always back to edits-only, because this is the one setting that lets an agent run arbitrary commands, and it should never be inherited silently from a previous window. For ACP agents it doubles as "answer every permission request with allow", which is why the card only shows up when the switch is off.
+
+What is still missing is the same card for the CLI agents: it needs `canUseTool` from the Agent SDK (or a similar hook in Codex) to hand a mid-turn decision back to us.
 
 ## ACP agents (Qoder / OpenCode)
 
@@ -89,11 +107,11 @@ initialize            -> protocolVersion, agentCapabilities, agentInfo
 session/new {cwd}     -> sessionId
 session/prompt {sessionId, prompt:[{type:"text",text}]} -> {stopReason}
 session/update        <- agent_message_chunk / tool_call (streamed into the chat)
-session/request_permission <- answered here; this is the hook the approval bus will replace
+session/request_permission <- answered by the window (a card) or by 自动批准
 session/cancel        -> stop the turn
 ```
 
-Because `session/request_permission` is a real request/response, ACP agents are the first place where an approval decision actually reaches the CLI mid-turn. Until there is an approval UI, the composer's 自动批准 switch is what answers it: on → the first `allow_*` option, off → `cancelled` plus an inline note in the chat saying the request was refused.
+Because `session/request_permission` is a real request/response, ACP agents are the first place where an approval decision actually reaches the CLI mid-turn: the request becomes a card in the window (see [Approvals](#approvals)), and with 自动批准 on the daemon answers it itself instead.
 
 A daemon turn always starts a fresh agent process and a fresh `session/new`, then sends the composed prompt (session transcript + handoffs + input). That keeps behaviour identical to the CLI adapters, at the cost of not reusing the agent's own session memory yet; `session/load` is the follow-up.
 
@@ -220,6 +238,6 @@ Two gotchas worth knowing:
 7. ~~Cross-platform builds: Windows and Linux sidecars, a CI matrix and release artifacts for four targets.~~
 8. ~~Per-session git worktrees with a clean-tree guard, created outside the repo so dev tooling cannot reload the window.~~
 9. ~~Opt-in 自动批准 switch, so the agent can actually run Bash/git/tests; off by default per app run.~~
-10. Approval bus (`session/request_permission`). It needs a channel that can answer a permission request mid-turn — `claude -p` has none, so it only becomes real together with the ACP adapter below (or the Agent SDK's `canUseTool`).
-11. ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.
+10. ~~Approval bus over `session/request_permission`: a card in the window, answered on a second socket, refused on timeout or close.~~ (ACP agents only; the CLI backends still need `canUseTool`.)
+11. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
 12. Sign, notarize, staple, ship a DMG and a Homebrew cask.

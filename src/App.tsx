@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/ChatView";
+import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
 import { ContextPanel } from "./components/ContextPanel";
 import { HandoffDialog, type HandoffMode } from "./components/HandoffDialog";
@@ -8,7 +9,7 @@ import { Titlebar } from "./components/Titlebar";
 import type { Agent, Message, Session } from "./data";
 import { agents } from "./data";
 import { buildPrompt, isQuotaError, messageText } from "./lib/context";
-import type { DetectedAgent, EnvInfo } from "./lib/daemon";
+import type { DetectedAgent, EnvInfo, PermissionRequest } from "./lib/daemon";
 import {
   createWorktree,
   loadAgents,
@@ -16,6 +17,7 @@ import {
   loadGitState,
   promptDaemon,
   removeWorktree,
+  replyPermission,
   saveAppState,
 } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
@@ -81,6 +83,8 @@ export default function App() {
   // auto-approving Bash is the one switch that lets an agent run arbitrary
   // commands, so it should not be sticky without the user seeing it.
   const [autoApprove, setAutoApprove] = useState(false);
+  // ACP agents stop mid-turn for permission; the turn is parked until answered.
+  const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
 
   const cancelRef = useRef<Map<string, () => void>>(new Map());
   const savedRef = useRef<string>("");
@@ -332,6 +336,8 @@ export default function App() {
           );
           setModel(info.model);
         },
+        onPermission: (request) =>
+          setPermissions((prev) => [...prev.filter((item) => item.id !== request.id), request]),
         onDone: () => finishTurn(targetId),
         onError: (message) => {
           updateAssistant((current) => (current ? current + "\n\n" : "") + "⚠️ " + message);
@@ -356,6 +362,13 @@ export default function App() {
         updateAssistant((current) => (current ? current + "\n\n" : "") + "⚠️ " + message);
         finishTurn(targetId);
       });
+  };
+
+  const answerPermission = (id: number, optionId: string | null) => {
+    setPermissions((prev) => prev.filter((item) => item.id !== id));
+    void replyPermission(id, optionId).then((answered) => {
+      if (!answered) setNotice("这条审批已经失效（执行器那一轮可能已经结束）");
+    });
   };
 
   const toggleWorktree = async () => {
@@ -412,6 +425,7 @@ export default function App() {
         },
       ],
     }));
+    setPermissions([]);
     finishTurn(activeId);
   };
 
@@ -585,6 +599,8 @@ export default function App() {
               </button>
             </div>
           )}
+
+          <ApprovalCard requests={permissions} onAnswer={answerPermission} />
 
           {(activeSession.handoffs?.length ?? 0) > 0 && (
             <div className="mx-7 mb-2 flex items-center gap-2 text-[9.5px] text-white/30">
