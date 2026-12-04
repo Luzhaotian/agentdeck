@@ -1,5 +1,5 @@
 import { ChevronRight, PanelRight, Waypoints } from "lucide-react";
-import type { Session } from "../data";
+import type { Agent, Session } from "../data";
 import { cn } from "../lib/cn";
 import { ModelPicker } from "./ModelPicker";
 
@@ -11,6 +11,8 @@ type Props = {
   onModelChange: (agentId: string, model: string) => void;
   onToggleContext: () => void;
   onOpenHandoff: () => void;
+  /** CLI executors plus API providers, for the model menu. */
+  catalog?: Agent[];
 };
 
 export function Titlebar({
@@ -21,6 +23,7 @@ export function Titlebar({
   onModelChange,
   onToggleContext,
   onOpenHandoff,
+  catalog,
 }: Props) {
   return (
     <header
@@ -61,7 +64,7 @@ export function Titlebar({
           交接
         </button>
         <div className="mx-1 h-4 w-px bg-white/[0.07]" />
-        <ModelPicker agentId={agentId} model={model} onChange={onModelChange} />
+        <ModelPicker agentId={agentId} model={model} onChange={onModelChange} catalog={catalog} />
         <button
           type="button"
           title="上下文面板"

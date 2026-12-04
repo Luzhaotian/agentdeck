@@ -74,6 +74,59 @@ export type Agent = {
   defaultModel: string;
 };
 
+/**
+ * A provider from Settings, shaped as an Agent so the sidebar, model picker and
+ * chat view can treat it exactly like a CLI executor. `id` is `provider:<id>`;
+ * the daemon routes that prefix to its HTTP backend.
+ */
+export type ApiAgent = Agent & { kind: "api"; baseUrl: string; hasKey: boolean };
+
+type ProviderLike = {
+  id: string;
+  name: string;
+  models: string[];
+  defaultModel: string;
+  color?: string;
+  baseUrl?: string;
+  hasKey?: boolean;
+};
+
+/** Deterministic short badge text, so a provider keeps the same initials. */
+function providerShort(name: string): string {
+  const latin = name.replace(/[^a-zA-Z0-9]/g, "");
+  if (latin.length >= 2) return latin.slice(0, 2).toUpperCase();
+  return Array.from(name.trim()).slice(0, 2).join("") || "API";
+}
+
+export function agentFromProvider(provider: ProviderLike): ApiAgent {
+  return {
+    id: `provider:${provider.id}`,
+    name: provider.name,
+    short: providerShort(provider.name),
+    color: provider.color || "#8fa8ff",
+    kind: "api",
+    tagline: provider.baseUrl ? `API Key · ${provider.baseUrl}` : "API Key 直连",
+    models: provider.models.length ? provider.models : [provider.defaultModel],
+    defaultModel: provider.defaultModel,
+    baseUrl: provider.baseUrl ?? "",
+    hasKey: provider.hasKey ?? true,
+  };
+}
+
+/** A CLI agent plus every configured API provider, in display order. */
+export function agentCatalog(providers: readonly ProviderLike[] = []): Agent[] {
+  return [...agents, ...providers.map(agentFromProvider)];
+}
+
+/** Resolves an agent id (`claude`, `provider:abc`) against the full catalog. */
+export function findAgent(
+  id: string | undefined,
+  providers: readonly ProviderLike[] = [],
+): Agent {
+  const catalog = agentCatalog(providers);
+  return catalog.find((item) => item.id === id) ?? catalog[0];
+}
+
 export const agents: Agent[] = [
   {
     id: "claude",

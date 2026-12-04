@@ -126,13 +126,25 @@ session/cancel        -> stop the turn
 - sidecar 接受 `AGENTD_BIN_<AGENT>` 作为测试钩子（`AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`），所以即使没装 CLI，整个应用也能跑一轮 ACP。
 - 轮次级检查：打开「自动批准」时这一轮会流式输出并结束于 `stopReason=end_turn`；关闭时结束于 `refusal`；取消一轮慢任务会返回 `done{cancelled:true}`，并且不留下 Agent 进程。
 
+## 设置：API Key 直连与自定义模型
+
+侧栏左下角的齿轮（折叠时也在）会打开设置。它解决的是「本机没装 CLI，或想用某个 CLI 不路由的模型」这件事：填一个 Base URL + Key，就能直接在同一个窗口里对话。
+
+- **两种协议覆盖所有厂商。** `OpenAI 兼容`（`POST <base>/chat/completions`）覆盖 DeepSeek、Moonshot、智谱 GLM、通义千问、SiliconFlow、OpenRouter、vLLM、Ollama、LM Studio 等；`Anthropic Messages`（`POST <base>/v1/messages`）覆盖 Anthropic 及其兼容网关。内置一键预设只是快捷方式，**任何**符合这两种协议的地址都能填「自定义」。
+- **自定义模型。** 可以手动填任意模型 id（包括厂商的私有部署名），也可以点「拉取模型」直接调用 `GET <base>/models`（Anthropic 协议为 `GET <base>/v1/models`）把线上模型列出来勾选。
+- **Key 存在哪。** `agentdeck.db` 里独立的 `settings` 表，与会话快照分开；会话快照是可由界面重建的缓存，Key 不该跟着它到处跑。`/agents` 只回报「有没有 Key」而不回报 Key 本身（不过同一个 `127.0.0.1` + token 下另有 `settings-get` 会返回完整配置，因为窗口要能编辑）。真正发请求的是 agentd，Key 不会进入渲染进程发起的 HTTP 请求。
+- **两种模式的能力差别。** API 模式只做对话：没有文件读写、没有命令执行、没有审批卡片。要改代码请切回 CLI 执行器。界面会明确提示这一点。
+- **取消与错误。** 停止按钮对 API 回合是 `AbortController.abort()`；HTTP 非 2xx 会把状态码和响应体前 300 字符显示在气泡里，流结束却没有任何文本会明确报错，而不是留一个空回答。
+
 ## 目录结构
 
 ```
 agentdeck/
 ├── src/                 React 界面（组件、玻璃拟态样式、data.ts 里的 Agent 元数据）
 ├── src/lib/daemon.ts    sidecar 的 WebSocket 客户端
+├── src/components/SettingsDialog.tsx  API Key 供应商与自定义模型
 ├── daemon/src/index.ts  Bun sidecar：/health + WS prompt 流 + CLI 适配器
+├── daemon/src/providers.ts  API Key 直连（OpenAI / Anthropic 两种 SSE）
 ├── src-tauri/           Rust 外壳、vibrancy、sidecar 监管、打包配置
 ├── scripts/             build-sidecar.sh、make-icon.py
 └── vite.config.ts       开发服务器，监听 :1420
@@ -154,7 +166,55 @@ macOS 首次打开的正确姿势（新版系统的拦截弹窗里**只有「完
 2. 若仍被拦，执行 `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`；
 3. 实在不行绕开 LaunchServices：`open -a /Applications/AgentDeck.app`。
 
+### 用 curl 安装
+
+不想点浏览器、或者想一条命令装好（会自动处理上面的 quarantine）：
+
+```bash
+# Apple Silicon
+curl -fsSL -o /tmp/AgentDeck.dmg \
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_aarch64.dmg
+# Intel
+# curl -fsSL -o /tmp/AgentDeck.dmg \
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_x64.dmg
+
+hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
+cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
+hdiutil detach "/Volumes/AgentDeck"
+xattr -dr com.apple.quarantine /Applications/AgentDeck.app
+open -a /Applications/AgentDeck.app
+```
+
+也可以直接从 `.app.tar.gz` 安装（体积更小，但要自己建目录）：
+
+```bash
+arch=aarch64   # Intel 用 x64
+curl -fsSL -o /tmp/AgentDeck.tar.gz \
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_${arch}.app.tar.gz"
+mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
+xattr -dr com.apple.quarantine /Applications/AgentDeck.app
+open -a /Applications/AgentDeck.app
+```
+
+Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.1_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO <release>/AgentDeck_0.2.1_amd64.deb && sudo dpkg -i AgentDeck_0.2.1_amd64.deb`。Windows 用 PowerShell：`Invoke-WebRequest -Uri <release>/AgentDeck_0.2.1_x64-setup.exe -OutFile AgentDeck-setup.exe`，然后运行安装包。
+
+> 上面的版本号需要和实际 tag 一致；可以先把 `v0.2.1` 换成最新 tag（`curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`）。未签名版本即使走 curl 也过不了 Gatekeeper，所以第 2 步的 `xattr` 不能省。
+
 另外 **Apple Silicon 必须下载 `aarch64.dmg`**：`x64.dmg` 里是纯 `x86_64` 二进制，依赖 Rosetta 2，没装 Rosetta 时进程会静默退出、不显示窗口。Windows 则点「更多信息 → 仍要运行」。
+
+### Homebrew
+
+尚未进入官方 `homebrew/cask`（原因与准备工作见下文「上架 Homebrew cask」）。在那之前可以用 `scripts/install.sh` 一条命令下载最新 DMG、清掉 quarantine 并装进 `/Applications`：
+
+```bash
+# 直接跑（最新 tag）
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
+
+# 或锁定版本
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.1 bash
+```
+
+脚本按 CPU 自动挑 `aarch64.dmg` / `x64.dmg`；`/Applications` 不可写时会用 `sudo`。
 
 - **发布说明放在 `RELEASE_NOTES.md`。** workflow 通过 `actions/github-script` 渲染它（只替换 `{{tag}}` 占位符），再把结果交给 `tauri-action`，这样发布说明就能像普通文件一样编辑。
 - **预发布由标签决定**：标签里带连字符（`v0.2.2-rc1`、`v0.3.0-beta.2`）会被标记为 *Pre-release*；纯 `v1.2.3` 则是正式发布。要把一个构建转正，不需要改 workflow。
@@ -162,6 +222,85 @@ macOS 首次打开的正确姿势（新版系统的拦截弹窗里**只有「完
 ```bash
 git tag v0.2.1 && git push origin v0.2.1     # 触发四个目标的发布任务
 ```
+
+## 上架 Homebrew cask
+
+**现状：进不了官方 `homebrew/cask`，两个硬门槛都还不满足。** `brew audit --new` 会直接拒绝：
+
+1. **Gatekeeper。** Homebrew 会给 cask 下载物打 quarantine，然后用 Gatekeeper 校验；官方 cask 的可执行产物必须在默认配置的 macOS 上通过校验。现在的包未签名、未公证，用户必须手动「仍要打开」或 `xattr`，这与 cask 的信任模型冲突（见 Homebrew 的《Homebrew Security and Supply Chain》→ *Casks have a different trust model*）。所以第一步是 **Apple Developer ID 签名 + 公证 + staple**。
+2. **知名度。** 新包需要「独立于作者的公众关注」：GitHub 仓库通常要 **30 forks / 30 watchers / 75 stars**（仓库所有者自荐时是 **90 / 90 / 225**）。仓库满 30 天后才计入。目前是 0，所以即使签名好了，也先放进**自己的 tap**。
+
+### 已完成／需要做的事
+
+| 事项 | 状态 |
+| --- | --- |
+| 稳定的版本化下载 URL（`/releases/download/<tag>/<file>`） | ✅ 已有 |
+| 版本号可从 URL 推导（`version` + `sha256`） | ✅ 已有，`brew create --cask <url>` 能自动填 |
+| `livecheck` 能发现新版本 | ✅ GitHub Release URL 默认可查 |
+| 多架构（arm64 + Intel） | ✅ 两个 DMG，cask 里用 `on_arm` / `on_intel` |
+| Developer ID 签名 + 公证 + staple | ❌ 需要 Apple Developer Program（$99/年） |
+| 知名度门槛（star/fork/watcher） | ❌ 需要时间与传播 |
+| 先从自建 tap 分发 | ⬜ 可立即做 |
+
+### 自建 tap（现在就能用）
+
+先在本仓库根目录放一个 `Casks/agentdeck.rb`（下面有骨架），然后：
+
+```bash
+brew tap Luzhaotian/agentdeck https://github.com/Luzhaotian/agentdeck
+brew install --cask agentdeck
+```
+
+`brew tap <user>/<repo> <url>` 可以指向任意仓库；也可以单独建一个 `homebrew-agentdeck` 仓库。未签名包在**自建 tap** 里可以分发（保留校验和并用 `caveats` 提示），只有官方 tap 会卡 Gatekeeper。cask 骨架：
+
+```ruby
+cask "agentdeck" do
+  version "0.2.1"
+  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.1_aarch64.dmg
+         intel: "…"   # shasum -a 256 AgentDeck_0.2.1_x64.dmg
+
+  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch == :arm ? "aarch64" : "x64"}.dmg"
+  name "AgentDeck"
+  desc "A desktop command deck for coding agents"
+  homepage "https://github.com/Luzhaotian/agentdeck"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  on_arm do
+    depends_on arch: :arm64
+  end
+
+  app "AgentDeck.app"
+
+  zap trash: [
+    "~/Library/Application Support/AgentDeck",
+    "~/Library/Caches/dev.agentdeck.app",
+  ]
+
+  caveats <<~EOS
+    This build is not signed or notarized. If macOS blocks it:
+      xattr -dr com.apple.quarantine "#{appdir}/AgentDeck.app"
+  EOS
+end
+```
+
+要点：
+
+- `#{arch == :arm ? "aarch64" : "x64"}` 让同一个 cask 对应两个 DMG；**不要**用 `version :latest` + `sha256 :no_check`，官方 tap 对未签名包不做例外，而自建 tap 也应尽量保留校验。
+- `app "AgentDeck.app"` 是唯一需要的 artifact stanza；`zap trash` 清理数据库和工作树，但**不**删 `agentdeck.db` 之外的用户数据会漏。
+- 自建 tap 里加入 `caveats` 提示 quarantine 处理；等签名公证完成后删除该段，再提交到官方 `homebrew-cask`。
+- 官方提交前自测：`brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`。
+
+### 上官方 `homebrew/cask` 的完整清单
+
+1. 加入 Apple Developer Program，创建 **Developer ID Application** 证书。
+2. Tauri 构建时签名：在 `tauri.conf.json` 的 `bundle.macOS` 里配置 `signingIdentity`（或 CI 里用 `APPLE_CERTIFICATE` / `APPLE_SIGNING_IDENTITY`），并在 release workflow 里做 `notarytool submit --wait` + `xcrun stapler staple`。
+3. 验证：`spctl -a -vvv -t install AgentDeck.app` 返回 `accepted`，`codesign -dv --verbose=4` 显示 Developer ID。
+4. 仓库达到知名度门槛（或准备在 PR 里说明理由），把 DMG 的 `sha256`、`brew audit` 结果一起提交 PR。
+5. PR 合并后 `brew install --cask agentdeck` 即生效；后续 tag 需要同步 bump cask（可配 autobump，因 URL 版本化，Homebrew 会自动跟进）。
 
 ## 跨平台说明
 
@@ -235,7 +374,7 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 | Codex | `codex exec --json --skip-git-repo-check <text>` | 适配器解析 `item.completed` / `agent_message`；本机装了但这个 CLI 未登录，所以界面标记为未登录，一轮请求会返回 401 提示 |
 | Qoder | `qoderclicn --acp`（基于 stdio 的 ACP） | 真实 ACP 客户端：握手、流式 `session/update` 分片，权限请求由「自动批准」开关回答 |
 | OpenCode | `opencode acp`（基于 stdio 的 ACP） | 同一个 ACP 客户端。本机两个 CLI 都没装，所以只用 `scripts/mock-acp-agent.ts` 里的 mock agent 验证过 |
-| API Key 直连 | — | 已从侧栏移除；预留给自定义供应商表单（Base URL + key） |
+| API Key 直连 | `POST <base>/chat/completions` 或 `POST <base>/v1/messages`（SSE 流式） | 在设置面板里配置；`daemon/src/providers.ts` 解析两种 SSE，用 mock OpenAI / Anthropic 服务端到端验证过流式与取消 |
 
 两个值得知道的坑：
 
@@ -255,4 +394,5 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 9. ~~可选的「自动批准」开关，让 Agent 真正能跑 Bash/git/测试；每次启动默认关闭。~~
 10. ~~基于 `session/request_permission` 的审批总线：窗口里的卡片，在第二条 socket 上回答，超时或关窗即拒绝。~~（仅 ACP Agent；CLI 后端仍需 `canUseTool`。）
 11. ~~Qoder/OpenCode 的 ACP 适配器（`initialize` → `session/new` → `session/prompt`，`session/update` 事件）。~~
-12. 签名、公证、staple，发布 DMG 和 Homebrew cask。
+12. ~~设置面板：API Key 直连国内外任意 OpenAI / Anthropic 兼容模型，含自定义 Base URL 与自定义模型 id。~~
+13. 签名、公证、staple，发布 DMG 和 Homebrew cask。

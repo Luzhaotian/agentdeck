@@ -10,7 +10,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Block, Message, PlanItem, ToolStatus } from "../data";
+import type { Agent, Block, Message, PlanItem, ToolStatus } from "../data";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
 
@@ -19,6 +19,8 @@ type Props = {
   pending: boolean;
   agentId: string;
   onOpenHandoff: () => void;
+  /** CLI executors plus API providers; used for badges. */
+  catalog?: Agent[];
 };
 
 function todayLabel() {
@@ -28,7 +30,7 @@ function todayLabel() {
   return `今天 · ${month} 月 ${day} 日`;
 }
 
-export function ChatView({ messages, pending, agentId, onOpenHandoff }: Props) {
+export function ChatView({ messages, pending, agentId, onOpenHandoff, catalog }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -49,13 +51,13 @@ export function ChatView({ messages, pending, agentId, onOpenHandoff }: Props) {
         </div>
 
         {messages.length === 0 && !pending ? (
-          <EmptyState agentId={agentId} onOpenHandoff={onOpenHandoff} />
+          <EmptyState agentId={agentId} onOpenHandoff={onOpenHandoff} catalog={catalog} />
         ) : (
           <div className="space-y-6">
             {messages.map((message) => (
-              <MessageRow key={message.id} message={message} agentId={agentId} />
+              <MessageRow key={message.id} message={message} agentId={agentId} catalog={catalog} />
             ))}
-            {pending && <PendingRow agentId={agentId} />}
+            {pending && <PendingRow agentId={agentId} catalog={catalog} />}
           </div>
         )}
       </div>
@@ -63,7 +65,7 @@ export function ChatView({ messages, pending, agentId, onOpenHandoff }: Props) {
   );
 }
 
-function MessageRow({ message, agentId }: { message: Message; agentId: string }) {
+function MessageRow({ message, agentId, catalog }: { message: Message; agentId: string; catalog?: Agent[] }) {
   if (message.role === "user") {
     return (
       <div className="message-in flex justify-end">
@@ -82,7 +84,7 @@ function MessageRow({ message, agentId }: { message: Message; agentId: string })
   return (
     <div className="message-in flex gap-3">
       <div className="pt-0.5">
-        <AgentBadge agentId={agentId} size={24} className="rounded-[7px]" />
+        <AgentBadge agentId={agentId} size={24} className="rounded-[7px]" catalog={catalog} />
       </div>
       <div className="min-w-0 flex-1">
         <div className="mb-1.5 flex items-center gap-2">
@@ -258,11 +260,11 @@ function DiffCard({ block }: { block: Extract<Block, { kind: "diff" }> }) {
   );
 }
 
-function PendingRow({ agentId }: { agentId: string }) {
+function PendingRow({ agentId, catalog }: { agentId: string; catalog?: Agent[] }) {
   return (
     <div className="message-in flex gap-3">
       <div className="pt-0.5">
-        <AgentBadge agentId={agentId} size={24} className="rounded-[7px]" />
+        <AgentBadge agentId={agentId} size={24} className="rounded-[7px]" catalog={catalog} />
       </div>
       <div className="flex h-7 items-center gap-1.5 text-white/35">
         <span className="pulse-dot h-[5px] w-[5px] rounded-full bg-white/60" />
@@ -274,13 +276,13 @@ function PendingRow({ agentId }: { agentId: string }) {
   );
 }
 
-function EmptyState({ agentId, onOpenHandoff }: { agentId: string; onOpenHandoff: () => void }) {
+function EmptyState({ agentId, onOpenHandoff, catalog }: { agentId: string; onOpenHandoff: () => void; catalog?: Agent[] }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center pb-16 pt-24 text-center">
       <div className="relative mb-5">
         <div className="absolute inset-0 rounded-[22px] bg-[#8fa8ff]/25 blur-2xl" />
         <div className="relative flex h-[54px] w-[54px] items-center justify-center rounded-[16px] border border-white/[0.12] bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
-          <AgentBadge agentId={agentId} size={30} className="rounded-[9px]" />
+          <AgentBadge agentId={agentId} size={30} className="rounded-[9px]" catalog={catalog} />
         </div>
       </div>
       <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-white/88">从一个目标开始</h2>

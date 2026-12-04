@@ -4,21 +4,30 @@ import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
 import { ContextPanel } from "./components/ContextPanel";
 import { HandoffDialog, type HandoffMode } from "./components/HandoffDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
 import type { Agent, Message, Session } from "./data";
-import { agents } from "./data";
+import { agentCatalog, agents } from "./data";
 import { buildPrompt, isQuotaError, messageText } from "./lib/context";
-import type { DetectedAgent, EnvInfo, PermissionRequest } from "./lib/daemon";
 import {
   createWorktree,
   loadAgents,
   loadAppState,
   loadGitState,
+  loadProviderModels,
+  loadSettings,
   promptDaemon,
   removeWorktree,
   replyPermission,
   saveAppState,
+  saveSettings,
+} from "./lib/daemon";
+import type {
+  DetectedAgent,
+  EnvInfo,
+  PermissionRequest,
+  ProviderConfig,
 } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
@@ -46,6 +55,15 @@ const fallbackSession: Session = {
   state: "idle",
 };
 
+/**
+ * Sent to API-key backends. Unlike the CLIs they have no filesystem, so the
+ * prompt must not imply they will edit code they cannot see.
+ */
+const API_SYSTEM_PROMPT =
+  "你是 AgentDeck 桌面端里通过 API Key 直连的对话模型。你可以看到本会话的历史记录与交接摘要，" +
+  "但没有读写本机文件或执行命令的能力。请基于给出的上下文直接回答；如果任务需要改代码或跑命令，" +
+  "说明需要切换到同一窗口里的 CLI 执行器（Claude Code / Codex / Cursor Agent 等）。不要复述上下文。";
+
 function buildSession(meta: Agent): Session {
   const now = new Date().toISOString();
   return {
@@ -68,6 +86,12 @@ export default function App() {
   const [activeId, setActiveId] = useState("");
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
   const [detection, setDetection] = useState<Record<string, DetectedAgent> | null>(null);
+  // API-key providers from Settings. Kept separate from `detection` because it
+  // is authoritative for the model list while detection is a CLI probe cache.
+  const [providers, setProviders] = useState<ProviderConfig[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [discovered, setDiscovered] = useState<Record<string, string[]>>({});
+  const [discoverBusy, setDiscoverBusy] = useState<Record<string, boolean>>({});
   const [env, setEnv] = useState<EnvInfo | null>(null);
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [collapsed, setCollapsed] = useState(false);
@@ -93,6 +117,10 @@ export default function App() {
   const cancelRef = useRef<Map<string, () => void>>(new Map());
   const savedRef = useRef<string>("");
 
+  // CLIs + configured API providers, so the sidebar, picker and badges all
+  // resolve `provider:<id>` exactly like a built-in executor.
+  const catalog = useMemo<Agent[]>(() => agentCatalog(providers), [providers]);
+
   const activeSession = useMemo(
     () => sessions.find((item) => item.id === activeId) ?? sessions[0] ?? fallbackSession,
     [sessions, activeId],
@@ -117,6 +145,14 @@ export default function App() {
     const timer = window.setInterval(refreshDetection, 60000);
     return () => window.clearInterval(timer);
   }, [refreshDetection]);
+
+  /* ---------------------------------------------------------------- settings */
+  useEffect(() => {
+    if (!isTauri) return;
+    void loadSettings().then((settings) => {
+      if (settings?.providers?.length) setProviders(settings.providers);
+    });
+  }, []);
 
   /* ---------------------------------------------------------------- hydrate */
   useEffect(() => {
@@ -188,12 +224,14 @@ export default function App() {
 
   const usableAgent = (id?: string) => {
     if (id) {
-      const found = agents.find((item) => item.id === id);
+      const found = catalog.find((item) => item.id === id);
       if (found) return found;
     }
     return (
-      agents.find((item) => detection?.[item.id]?.wired) ??
-      agents.find((item) => detection?.[item.id]?.found) ??
+      catalog.find((item) => item.kind === "api") ??
+      catalog.find((item) => detection?.[item.id]?.wired) ??
+      catalog.find((item) => detection?.[item.id]?.found) ??
+      catalog[0] ??
       agents[0]
     );
   };
@@ -331,13 +369,20 @@ export default function App() {
       }));
     };
 
-    const meta = agents.find((item) => item.id === targetSession.agent);
-    const cliModel = meta?.cliModels?.[targetSession.model];
+    const meta = catalog.find((item) => item.id === targetSession.agent);
+    const isApi = meta?.kind === "api";
+    // CLIs take a --model flag mapped from the display name; API providers take
+    // the id verbatim, which is also how custom/vendor-specific models work.
+    const cliModel = isApi ? targetSession.model : meta?.cliModels?.[targetSession.model];
+    const provider = isApi
+      ? providers.find((item) => `provider:${item.id}` === targetSession.agent)
+      : undefined;
     const prompt = buildPrompt(text, {
       messages: history,
       allMessages: messages,
       sessions,
       handoffs: targetSession.handoffs ?? [],
+      catalog,
     });
 
     void promptDaemon(
@@ -379,6 +424,8 @@ export default function App() {
         worktree: targetSession.worktree?.path,
         autoApprove,
         session: targetId,
+        provider,
+        system: isApi ? API_SYSTEM_PROMPT : undefined,
       },
     )
       .then((dispose) => {
@@ -557,6 +604,57 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
+  const openSettings = () => {
+    setSettingsOpen(true);
+    if (isTauri && providers.length === 0) {
+      void loadSettings().then((settings) => {
+        if (settings?.providers?.length) setProviders(settings.providers);
+      });
+    }
+  };
+
+  const persistSettings = (next: ProviderConfig[]) => {
+    const clean = next.filter((item) => item.name.trim() && item.baseUrl.trim());
+    setProviders(clean);
+    setSettingsOpen(false);
+    if (!isTauri) return;
+    void saveSettings({ providers: clean }).then((saved) => {
+      if (!saved) {
+        setNotice("保存设置失败：agentd 没有确认写入 SQLite");
+        return;
+      }
+      setProviders(saved.providers);
+      setNotice(
+        saved.providers.length
+          ? `已保存 ${saved.providers.length} 个 API Key 供应商，侧栏已可新建会话`
+          : "已清空 API Key 供应商",
+      );
+      refreshDetection();
+    });
+  };
+
+  const discoverModels = (provider: ProviderConfig) => {
+    setDiscoverBusy((prev) => ({ ...prev, [provider.id]: true }));
+    void loadProviderModels(provider)
+      .then((result) => {
+        if (!result) {
+          setNotice("拉取模型失败：agentd 没有响应");
+          return;
+        }
+        if (result.error) {
+          setNotice(`拉取模型失败：${result.error}`);
+          return;
+        }
+        setDiscovered((prev) => ({ ...prev, [provider.id]: result.models }));
+        setNotice(
+          result.models.length
+            ? `从 ${provider.name} 拉到 ${result.models.length} 个模型`
+            : `${provider.name} 没有返回模型列表，可手动填写`,
+        );
+      })
+      .finally(() => setDiscoverBusy((prev) => ({ ...prev, [provider.id]: false })));
+  };
+
   return (
     <div className="app-canvas">
       <div className="app-bg" />
@@ -571,12 +669,14 @@ export default function App() {
           activeId={activeId}
           collapsed={collapsed}
           detection={detection}
+          catalog={catalog}
           env={env}
           branch={git?.branch ?? null}
           onToggle={() => setCollapsed((value) => !value)}
           onSelect={selectSession}
           onNew={(id) => newSession(id)}
           onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
+          onOpenSettings={openSettings}
         />
 
         <main className="flex min-w-0 flex-1 flex-col">
@@ -588,6 +688,7 @@ export default function App() {
             onModelChange={changeModel}
             onToggleContext={() => setContextOpen((value) => !value)}
             onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
+            catalog={catalog}
           />
 
           {activeSession.inheritedFrom && (
@@ -621,6 +722,7 @@ export default function App() {
             pending={busy}
             agentId={agentId}
             onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
+            catalog={catalog}
           />
 
           {quotaBlocked && (
@@ -665,6 +767,8 @@ export default function App() {
             worktreeBranch={activeSession.worktree?.branch ?? null}
             worktreeBusy={worktreeBusy}
             autoApprove={autoApprove}
+            apiMode={catalog.find((item) => item.id === agentId)?.kind === "api"}
+            catalog={catalog}
             onSend={send}
             onCancel={cancel}
             onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
@@ -681,9 +785,20 @@ export default function App() {
             messages={activeMessages}
             sessions={sessions}
             onRemoveHandoff={removeHandoff}
+            catalog={catalog}
           />
         </div>
       </div>
+
+      <SettingsDialog
+        open={settingsOpen}
+        providers={providers}
+        discovered={discovered}
+        busy={discoverBusy}
+        onClose={() => setSettingsOpen(false)}
+        onSave={persistSettings}
+        onDiscover={discoverModels}
+      />
 
       <HandoffDialog
         open={handoff.open}
@@ -694,6 +809,7 @@ export default function App() {
         onClose={() => setHandoff({ open: false, mode: handoff.mode })}
         onImport={importHandoff}
         onSwitch={switchAgent}
+        catalog={catalog}
       />
 
       {notice && (

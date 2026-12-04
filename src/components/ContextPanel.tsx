@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Block, Message, Session } from "../data";
+import type { Agent, Block, Message, Session } from "../data";
 import { agents } from "../data";
 import { messageText } from "../lib/context";
 import { loadGitDiff, loadGitState, type GitDiff, type GitState } from "../lib/daemon";
@@ -32,6 +32,8 @@ type Props = {
   messages: Message[];
   sessions: Session[];
   onRemoveHandoff: (id: string) => void;
+  /** CLI executors plus API providers, for names and badges. */
+  catalog?: Agent[];
 };
 
 export function ContextPanel({
@@ -41,6 +43,7 @@ export function ContextPanel({
   messages,
   sessions,
   onRemoveHandoff,
+  catalog = agents,
 }: Props) {
   const [tab, setTab] = useState<Tab>("context");
   if (!open) return null;
@@ -79,6 +82,7 @@ export function ContextPanel({
             messages={messages}
             sessions={sessions}
             onRemoveHandoff={onRemoveHandoff}
+            catalog={catalog}
           />
         )}
         {tab === "changes" && <ChangesTab messages={messages} active cwd={session.worktree?.path} />}
@@ -93,13 +97,15 @@ function ContextTab({
   messages,
   sessions,
   onRemoveHandoff,
+  catalog = agents,
 }: {
   session: Session;
   messages: Message[];
   sessions: Session[];
   onRemoveHandoff: (id: string) => void;
+  catalog?: Agent[];
 }) {
-  const agent = agents.find((item) => item.id === session.agent);
+  const agent = catalog.find((item) => item.id === session.agent) ?? catalog[0] ?? agents[0];
   const chars = messages.reduce((sum, message) => sum + messageText(message).length, 0);
   const percent = Math.min(100, Math.round((chars / 14000) * 100));
   const handoffs = session.handoffs ?? [];
@@ -112,7 +118,7 @@ function ContextTab({
           会话
         </div>
         <div className="mt-1.5 flex items-center gap-1.5">
-          <AgentBadge agentId={session.agent} size={15} />
+          <AgentBadge agentId={session.agent} size={15} catalog={catalog} />
           <span className="truncate text-[11px] text-white/70">{session.model}</span>
         </div>
         <div className="mt-1 text-[9.5px] text-white/28">{agent?.name}</div>

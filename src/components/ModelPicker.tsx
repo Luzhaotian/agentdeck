@@ -1,6 +1,6 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useState } from "react";
-import { agents } from "../data";
+import { agents, type Agent } from "../data";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
 
@@ -9,11 +9,13 @@ type Props = {
   model: string;
   onChange: (agentId: string, model: string) => void;
   className?: string;
+  /** CLI executors plus API providers; defaults to the built-in CLIs. */
+  catalog?: Agent[];
 };
 
-export function ModelPicker({ agentId, model, onChange, className }: Props) {
+export function ModelPicker({ agentId, model, onChange, className, catalog = agents }: Props) {
   const [open, setOpen] = useState(false);
-  const current = agents.find((item) => item.id === agentId) ?? agents[0];
+  const current = catalog.find((item) => item.id === agentId) ?? catalog[0] ?? agents[0];
 
   return (
     <div className={cn("relative no-drag", className)}>
@@ -22,7 +24,7 @@ export function ModelPicker({ agentId, model, onChange, className }: Props) {
         onClick={() => setOpen((value) => !value)}
         className="group flex h-8 items-center gap-2 rounded-[10px] border border-white/[0.08] bg-white/[0.055] pl-1.5 pr-2.5 text-[12px] text-white/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition hover:border-white/[0.14] hover:bg-white/[0.085]"
       >
-        <AgentBadge agentId={agentId} size={20} />
+        <AgentBadge agentId={agentId} size={20} catalog={catalog} />
         <span className="max-w-[150px] truncate font-medium tracking-[-0.01em]">{model}</span>
         <span className="hidden text-[10px] text-white/30 sm:inline">{current.name}</span>
         <ChevronDown
@@ -47,7 +49,7 @@ export function ModelPicker({ agentId, model, onChange, className }: Props) {
               <span className="text-[10px] text-white/25">下一轮生效</span>
             </div>
             <div className="max-h-[380px] overflow-y-auto pr-0.5">
-              {agents.map((agent) => (
+              {catalog.map((agent) => (
                 <div key={agent.id} className="mb-1">
                   <div className="flex items-center gap-1.5 px-2 py-1">
                     <span

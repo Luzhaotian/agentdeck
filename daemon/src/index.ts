@@ -5,6 +5,14 @@ import { basename, dirname, join } from "node:path";
 
 import { AcpClient } from "./acp";
 import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
+import {
+  emptySettings,
+  listModels,
+  normalizeSettings,
+  runProviderTurn,
+  type ProviderConfig,
+  type Settings,
+} from "./providers";
 
 /** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
 const VERSION = "0.2.1";
@@ -14,6 +22,8 @@ type SocketData = {
   child?: ReturnType<typeof Bun.spawn>;
   /** Set while an ACP conversation owns this socket. */
   acp?: AcpClient;
+  /** Set while an API-key provider (direct HTTP) owns this socket. */
+  abort?: AbortController;
   cancelled?: boolean;
   /** UI session this socket speaks for, so a permission reply can be routed. */
   owner?: string;
@@ -84,6 +94,10 @@ type PromptPayload = {
   worktree?: string;
   /** Run the CLI without permission prompts (Bash, git, tests). */
   autoApprove?: boolean;
+  /** `provider:<id>` agents carry their connection inline or by id. */
+  provider?: unknown;
+  /** System prompt sent to API-key providers (CLIs ignore it). */
+  system?: string;
 };
 
 type Snapshot = {
@@ -216,6 +230,51 @@ try {
   );
 } catch (error) {
   console.error("agentd: sqlite unavailable", error);
+}
+
+// API keys live outside the session snapshot on purpose: the snapshot is a
+// rebuildable UI cache that the window rewrites every 700 ms, and a provider
+// key is a credential the user typed once. A separate row keeps keys out of
+// anything that later exports sessions.
+function loadSettings(): Settings {
+  if (!db) return emptySettings();
+  try {
+    db.run(
+      "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    );
+    const row = db.query("SELECT json FROM settings WHERE id = 1").get() as
+      | { json: string }
+      | null;
+    return row ? normalizeSettings(JSON.parse(row.json)) : emptySettings();
+  } catch {
+    return emptySettings();
+  }
+}
+
+function saveSettings(raw: unknown): Settings {
+  const settings = normalizeSettings(raw);
+  if (db) {
+    db.run(
+      "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    );
+    db.run(
+      "INSERT INTO settings (id, json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+      [JSON.stringify(settings), new Date().toISOString()],
+    );
+  }
+  return settings;
+}
+
+/** Resolves the provider a prompt names, preferring the inline copy (the
+ *  window always has the freshest key) over the saved default. */
+function resolveProvider(agent: string, inline: unknown): ProviderConfig | null {
+  const id = agent.startsWith("provider:") ? agent.slice("provider:".length) : "";
+  if (!id) return null;
+  if (inline) {
+    const parsed = normalizeSettings({ providers: [inline] }).providers[0];
+    if (parsed && parsed.id === id) return parsed;
+  }
+  return loadSettings().providers.find((item) => item.id === id) ?? null;
 }
 
 function loadSnapshot() {
@@ -666,6 +725,22 @@ function detectAgentsCached() {
   });
 }
 
+/** Detection plus the API-key providers the user configured (never the keys). */
+async function detectionWithProviders() {
+  const detection = await detectAgentsCached();
+  const providers = loadSettings().providers.map((provider) => ({
+    id: provider.id,
+    name: provider.name,
+    protocol: provider.protocol,
+    baseUrl: provider.baseUrl,
+    models: provider.models,
+    defaultModel: provider.defaultModel,
+    color: provider.color,
+    hasKey: Boolean(provider.apiKey),
+  }));
+  return { ...detection, providers };
+}
+
 const server = Bun.serve<SocketData>({
   hostname: "127.0.0.1",
   port,
@@ -693,7 +768,7 @@ const server = Bun.serve<SocketData>({
     }
 
     if (url.pathname === "/agents") {
-      return detectAgentsCached().then((detection) => Response.json(detection));
+      return detectionWithProviders().then((detection) => Response.json(detection));
     }
 
     if (url.pathname === "/git/diff") {
@@ -749,12 +824,13 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type === "agents") {
         try {
-          const detection = await detectAgentsCached();
+          const detection = await detectionWithProviders();
           send(ws, { type: "agents", ...detection });
         } catch (error) {
           send(ws, {
             type: "agents",
             agents: [],
+            providers: [],
             env: null,
             error: error instanceof Error ? error.message : String(error),
           });
@@ -811,6 +887,44 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
+      if (payload.type === "settings-get") {
+        send(ws, { type: "settings", settings: loadSettings() });
+        return;
+      }
+
+      if (payload.type === "settings-save") {
+        try {
+          const settings = saveSettings((payload as { settings?: unknown }).settings);
+          send(ws, { type: "settings", settings });
+        } catch (error) {
+          send(ws, {
+            type: "settings",
+            settings: loadSettings(),
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
+      if (payload.type === "provider-models") {
+        try {
+          const provider = resolveProvider(
+            `provider:${String((payload as { provider?: { id?: string } }).provider?.id ?? "")}`,
+            (payload as { provider?: unknown }).provider,
+          );
+          if (!provider) throw new Error("找不到这个供应商的配置");
+          send(ws, { type: "provider-models", id: provider.id, models: await listModels(provider) });
+        } catch (error) {
+          send(ws, {
+            type: "provider-models",
+            id: String((payload as { provider?: { id?: string } }).provider?.id ?? ""),
+            models: [],
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
       if (payload.type === "permission-reply") {
         const id = Number(payload.id);
         const optionId = (payload as { optionId?: string | null }).optionId ?? null;
@@ -821,6 +935,14 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type === "cancel") {
         refusePending(ws);
+        if (ws.data.abort) {
+          const abort = ws.data.abort;
+          ws.data.abort = undefined;
+          ws.data.cancelled = true;
+          abort.abort();
+          send(ws, { type: "done", cancelled: true });
+          return;
+        }
         if (ws.data.acp) {
           const acp = ws.data.acp;
           ws.data.acp = undefined;
@@ -853,7 +975,7 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type !== "prompt") return;
 
-      if (ws.data.child || ws.data.acp) {
+      if (ws.data.child || ws.data.acp || ws.data.abort) {
         send(ws, { type: "error", message: "这个连接上已经有一个任务在运行" });
         return;
       }
@@ -861,6 +983,52 @@ const server = Bun.serve<SocketData>({
       // A session pinned to a worktree runs there; otherwise the workspace root.
       const cwd = sessionCwd(payload.cwd, (payload as { worktree?: string }).worktree);
       ws.data.cancelled = false;
+
+      // API-key providers: no process to spawn, just one HTTPS request. It has
+      // no local tools, so it is a chat backend rather than a coding agent —
+      // the prompt is the same composed transcript the CLIs receive.
+      const agentName = (payload.agent ?? "").toLowerCase();
+      if (agentName.startsWith("provider:") || (payload as { provider?: unknown }).provider) {
+        const provider = resolveProvider(String(payload.agent ?? ""), (payload as { provider?: unknown }).provider);
+        if (!provider) {
+          send(ws, { type: "error", message: "找不到这个供应商的配置，先在设置里重新保存一次。" });
+          return;
+        }
+        const model = String(payload.model ?? "").trim() || provider.defaultModel;
+        const controller = new AbortController();
+        ws.data.abort = controller;
+        send(ws, { type: "started", agent: `${provider.name} · ${model}`, cwd });
+        send(ws, { type: "meta", model, cwd });
+        let streamed = false;
+        try {
+          await runProviderTurn(
+            {
+              provider,
+              model,
+              prompt: String(payload.text ?? ""),
+              system: payload.system,
+              signal: controller.signal,
+            },
+            {
+              onText: (text) => {
+                streamed = true;
+                send(ws, { type: "chunk", text });
+              },
+            },
+          );
+          if (ws.data.cancelled) return;
+          if (!streamed) send(ws, { type: "error", message: `${provider.name} 没有返回文本` });
+          else send(ws, { type: "done", stopReason: "end_turn" });
+        } catch (error) {
+          if (!ws.data.cancelled) {
+            const message = error instanceof Error ? error.message : String(error);
+            send(ws, { type: "error", message: `${provider.name}：${message}` });
+          }
+        } finally {
+          if (ws.data.abort === controller) ws.data.abort = undefined;
+        }
+        return;
+      }
 
       const acpSpec = ACP_AGENTS[(payload.agent ?? "").toLowerCase()];
       if (acpSpec) {
@@ -1101,6 +1269,10 @@ const server = Bun.serve<SocketData>({
       ws.data.child = undefined;
       ws.data.acp?.kill();
       ws.data.acp = undefined;
+      // An open provider request would otherwise keep streaming into a socket
+      // nobody is reading.
+      ws.data.abort?.abort();
+      ws.data.abort = undefined;
     },
   },
 });

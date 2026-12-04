@@ -10,9 +10,9 @@ import {
   Sparkles,
   TerminalSquare,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../data";
-import { agents, sessionGroup } from "../data";
+import { sessionGroup, type Agent } from "../data";
 import { cn } from "../lib/cn";
 import type { DetectedAgent, EnvInfo } from "../lib/daemon";
 import { AgentBadge } from "./AgentBadge";
@@ -23,12 +23,15 @@ type Props = {
   collapsed: boolean;
   /** Real CLI detection from agentd; null while loading / when it is offline. */
   detection: Record<string, DetectedAgent> | null;
+  /** CLI executors plus the API providers from Settings. */
+  catalog: Agent[];
   env: EnvInfo | null;
   branch: string | null;
   onToggle: () => void;
   onSelect: (id: string) => void;
   onNew: (agentId: string) => void;
   onOpenHandoff: () => void;
+  onOpenSettings: () => void;
 };
 
 function initials(user: string) {
@@ -41,12 +44,14 @@ export function Sidebar({
   activeId,
   collapsed,
   detection,
+  catalog,
   env,
   branch,
   onToggle,
   onSelect,
   onNew,
   onOpenHandoff,
+  onOpenSettings,
 }: Props) {
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -72,7 +77,7 @@ export function Sidebar({
 
   const byAgent = useMemo(() => {
     const map = new Map<string, Session[]>();
-    for (const agent of agents) map.set(agent.id, []);
+    for (const agent of catalog) map.set(agent.id, []);
     for (const session of filtered) {
       const list = map.get(session.agent) ?? [];
       list.push(session);
@@ -82,14 +87,22 @@ export function Sidebar({
   }, [filtered]);
 
   /* Only groups whose CLI exists on this machine get a header; while detection
-     is still loading we keep the known set so the panel is not empty. */
-  const installed = useMemo(
-    () => agents.filter((agent) => (detection ? detection[agent.id]?.found : true)),
+     is still loading we keep the known set so the panel is not empty. API-key
+     providers are always "installed" once configured. */
+  const isInstalled = useCallback(
+    (agent: Agent) => {
+      if (agent.kind === "api") return true;
+      return detection ? Boolean(detection[agent.id]?.found) : true;
+    },
     [detection],
   );
+  const installed = useMemo(
+    () => catalog.filter((agent) => isInstalled(agent)),
+    [catalog, isInstalled],
+  );
   const missing = useMemo(
-    () => agents.filter((agent) => (detection ? !detection[agent.id]?.found : false)),
-    [detection],
+    () => catalog.filter((agent) => agent.kind === "cli" && !isInstalled(agent)),
+    [catalog, isInstalled],
   );
 
   const firstUsable = installed.find((agent) => detection?.[agent.id]?.wired ?? true) ?? installed[0];
@@ -210,10 +223,15 @@ export function Sidebar({
             <section key={agent.id} className="mb-2.5">
               {!collapsed ? (
                 <div className="group/head flex items-center gap-1.5 rounded-[7px] px-1.5 py-1">
-                  <AgentBadge agentId={agent.id} size={16} />
+                  <AgentBadge agentId={agent.id} size={16} catalog={catalog} />
                   <span className="min-w-0 shrink truncate text-[10.5px] font-medium tracking-[0.01em] text-white/45">
                     {agent.name}
                   </span>
+                  {agent.kind === "api" && (
+                    <span className="shrink-0 rounded-[3px] bg-[#8fa8ff]/10 px-1 text-[8px] text-[#a3b7ff]">
+                      API
+                    </span>
+                  )}
                   {detected?.version && (
                     <span
                       title={`${detected.path ?? agent.id} · ${detected.version}`}
@@ -258,7 +276,7 @@ export function Sidebar({
                 </div>
               ) : (
                 <div className="mb-1 flex items-center justify-center gap-1">
-                  <AgentBadge agentId={agent.id} size={18} />
+                  <AgentBadge agentId={agent.id} size={18} catalog={catalog} />
                   <button
                     type="button"
                     onClick={() => onNew(agent.id)}
@@ -276,7 +294,9 @@ export function Sidebar({
 
               {items.length === 0 && !collapsed && !query && (
                 <div className="px-2 py-1.5 text-[9.5px] leading-relaxed text-white/18">
-                  {!detected?.path
+                  {agent.kind === "api"
+                    ? "暂无会话"
+                    : !detected?.path
                     ? "未检测到可执行文件"
                     : loggedOut
                       ? "未登录，暂不能新建会话"
@@ -419,6 +439,8 @@ export function Sidebar({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                onClick={onOpenSettings}
+                title="设置 · API Key 供应商、自定义模型"
                 className="no-drag flex h-7 w-7 items-center justify-center rounded-md text-white/30 transition hover:bg-white/[0.06] hover:text-white/65"
               >
                 <Settings2 size={14} />
@@ -437,12 +459,19 @@ export function Sidebar({
             </div>
           </>
         ) : (
-          <button
-            type="button"
-            className="no-drag mx-auto flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#f0c9a0] to-[#c78d8d] text-[9px] font-semibold text-[#2a1c16]"
-          >
-            {initials(env?.user ?? "me")}
-          </button>
+          <div className="flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="设置"
+              className="no-drag flex h-7 w-7 items-center justify-center rounded-md text-white/30 transition hover:bg-white/[0.06] hover:text-white/65"
+            >
+              <Settings2 size={14} />
+            </button>
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#f0c9a0] to-[#c78d8d] text-[9px] font-semibold text-[#2a1c16]">
+              {initials(env?.user ?? "me")}
+            </span>
+          </div>
         )}
       </div>
     </aside>

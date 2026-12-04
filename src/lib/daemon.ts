@@ -41,7 +41,35 @@ export type PromptOptions = {
   worktree?: string;
   /** Let the CLI run Bash/git/tests without a permission prompt. */
   autoApprove?: boolean;
+  /** Inline provider config for `provider:<id>` sessions (API-key backends). */
+  provider?: ProviderConfig;
+  /** System prompt for API-key backends; CLIs ignore it. */
+  system?: string;
 };
+
+export type ProviderProtocol = "openai" | "anthropic";
+
+/** An API-key backend the user configured in Settings. */
+export type ProviderConfig = {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  apiKey: string;
+  models: string[];
+  defaultModel: string;
+  color?: string;
+  headers?: Record<string, string>;
+};
+
+/** What detection reports about a provider — never the key itself. */
+export type DetectedProvider = Omit<ProviderConfig, "apiKey" | "headers"> & {
+  hasKey: boolean;
+};
+
+export type Settings = { providers: ProviderConfig[] };
+
+export type ModelList = { id: string; models: string[]; error?: string };
 
 export type WorktreeResult =
   | { ok: true; path: string; branch: string; repo: string }
@@ -109,6 +137,8 @@ export type EnvInfo = {
 
 export type AgentDetection = {
   agents: DetectedAgent[];
+  /** API-key backends from Settings; present even when no CLI is installed. */
+  providers?: DetectedProvider[];
   env: EnvInfo | null;
   error?: string;
 };
@@ -261,6 +291,31 @@ export async function loadAgents(): Promise<AgentDetection | null> {
   return reply ?? null;
 }
 
+/** Reads the API-key providers saved in the daemon's settings table. */
+export async function loadSettings(): Promise<Settings | null> {
+  const reply = await wsRequest<{ settings: Settings }>({ type: "settings-get" }, "settings");
+  return reply?.settings ?? null;
+}
+
+/** Persists providers (including keys) and returns what the daemon stored. */
+export async function saveSettings(settings: Settings): Promise<Settings | null> {
+  const reply = await wsRequest<{ settings: Settings }>(
+    { type: "settings-save", settings },
+    "settings",
+    8000,
+  );
+  return reply?.settings ?? null;
+}
+
+/** Asks a provider's own API which model ids it offers (no key is stored). */
+export async function loadProviderModels(provider: ProviderConfig): Promise<ModelList | null> {
+  return wsRequest<ModelList>(
+    { type: "provider-models", provider },
+    "provider-models",
+    20_000,
+  );
+}
+
 /** Reads the working tree state of the daemon's workspace from git. */
 export async function loadGitState(cwd?: string): Promise<GitState | null> {
   const reply = await wsRequest<{ state: GitState }>({ type: "git", cwd }, "git-state");
@@ -361,6 +416,8 @@ export async function promptDaemon(
         worktree: options.worktree,
         autoApprove: options.autoApprove === true,
         session: options.session,
+        provider: options.provider,
+        system: options.system,
       }),
     );
   };

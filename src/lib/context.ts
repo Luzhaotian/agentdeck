@@ -1,4 +1,4 @@
-import type { Message, Session } from "../data";
+import type { Agent, Message, Session } from "../data";
 import { agents } from "../data";
 
 /** Total characters of context handed to a CLI per turn. */
@@ -44,9 +44,12 @@ export function buildPrompt(
     cwd?: string;
     /** Skip the history block; the current request is the only new content. */
     skipHistory?: boolean;
+    /** Full catalog (CLIs + API providers) so handoff sections name them. */
+    catalog?: Agent[];
   },
 ) {
   const { messages, allMessages, sessions, handoffs, cwd, skipHistory } = options;
+  const catalog = options.catalog ?? agents;
   const parts: string[] = [];
 
   parts.push(
@@ -70,7 +73,7 @@ export function buildPrompt(
       const source = allMessages?.[id] ?? [];
       const summary = transcript(source, MAX_HANDOFF);
       if (!summary) continue;
-      const agent = agents.find((item) => item.id === session.agent)?.name ?? session.agent;
+      const agent = catalog.find((item) => item.id === session.agent)?.name ?? session.agent;
       sections.push(
         `### ${agent} · ${session.title}（${session.time}）\n${summary}`,
       );

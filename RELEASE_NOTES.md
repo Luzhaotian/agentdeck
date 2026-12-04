@@ -4,6 +4,8 @@
 
 ### 本期变更
 
+- **设置面板（新）**：侧栏左下角齿轮打开设置，可添加任意 **API Key 供应商** —— 支持 OpenAI 兼容（DeepSeek / Moonshot / 智谱 GLM / 通义千问 / SiliconFlow / OpenRouter / Ollama / vLLM …）与 Anthropic Messages 两种协议，内置一键预设，也能填**自定义 Base URL 与自定义模型 id**；点「拉取模型」可在线列出该账号可用的模型。Key 存在本机 `agentdeck.db` 的独立 `settings` 表，不随会话快照导出；API 回合为纯对话，不走本机文件、也不出审批卡片。
+- **修复**：侧栏设置按钮此前点击无反应，现在会打开设置面板（折叠模式下也有入口）。
 - **会话管理**：会话带真实时间戳，侧栏按 今天 / 昨天 / 更早 分组；首条消息自动成为会话标题。
 - **审批更可靠**：审批回执按会话 id 路由，两个会话可以同时挂起审批而互不串台；轮次结束或失败时自动清理过期卡片。
 - **交接摘要修正在源会话读取**，当前请求不再重复发送两遍。
@@ -15,10 +17,41 @@
 
 | 平台 | 文件 |
 | --- | --- |
-| macOS (Apple Silicon) | `AgentDeck_*_aarch64.dmg` |
-| macOS (Intel) | `AgentDeck_*_x64.dmg` |
-| Windows (x64) | `AgentDeck_*_x64-setup.exe`（安装包）或 `.msi`（企业部署） |
-| Linux (x64) | `AgentDeck_*_amd64.deb`、`AppImage`，以及 `rpm` |
+| macOS (Apple Silicon) | `AgentDeck_{{version}}_aarch64.dmg` |
+| macOS (Intel) | `AgentDeck_{{version}}_x64.dmg` |
+| Windows (x64) | `AgentDeck_{{version}}_x64-setup.exe`（安装包）或 `.msi`（企业部署） |
+| Linux (x64) | `AgentDeck_{{version}}_amd64.deb`、`AppImage`，以及 `rpm` |
+
+#### 用 curl 安装（macOS）
+
+不想点浏览器，或想一条命令装好（会自动清掉 quarantine）：
+
+```bash
+# Apple Silicon；Intel 把 aarch64 换成 x64
+curl -fsSL -o /tmp/AgentDeck.dmg \
+  "https://github.com/Luzhaotian/agentdeck/releases/download/{{tag}}/AgentDeck_{{version}}_aarch64.dmg"
+
+hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
+cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
+hdiutil detach "/Volumes/AgentDeck"
+xattr -dr com.apple.quarantine /Applications/AgentDeck.app
+open -a /Applications/AgentDeck.app
+```
+
+或直接用 `scripts/install.sh`（自动选架构、下载最新 tag、清 quarantine）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
+```
+
+Linux：`curl -fsSL -o AgentDeck.AppImage "https://github.com/Luzhaotian/agentdeck/releases/download/{{tag}}/AgentDeck_{{version}}_amd64.AppImage" && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO ".../AgentDeck_{{version}}_amd64.deb" && sudo dpkg -i AgentDeck_{{version}}_amd64.deb`。
+Windows（PowerShell）：`Invoke-WebRequest -Uri "https://github.com/Luzhaotian/agentdeck/releases/download/{{tag}}/AgentDeck_{{version}}_x64-setup.exe" -OutFile AgentDeck-setup.exe`，然后运行安装包。
+
+> curl 不会绕过 Gatekeeper：未签名版本仍需下面的手动放行步骤。
+
+#### Homebrew
+
+尚未进入官方 `homebrew/cask`：需要 Developer ID 签名 + 公证，以及知名度门槛（详见 README 的「上架 Homebrew cask」）。在那之前请用上面的 `scripts/install.sh`。自建 tap 会在仓库里补上 `Casks/agentdeck.rb` 之后可用。
 
 ### 未签名：macOS 首次打开
 

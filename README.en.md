@@ -126,13 +126,25 @@ Verified without Qoder/OpenCode installed:
 - The sidecar accepts `AGENTD_BIN_<AGENT>` as a test hook (`AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`), so the whole app can run an ACP turn even when the CLI is missing.
 - Turn-level checks: with 自动批准 on the turn streams chunks and ends `stopReason=end_turn`; with it off it ends `refusal`; cancelling a slow turn returns `done{cancelled:true}` and leaves no agent process behind.
 
+## Settings: API keys and custom models
+
+The gear at the bottom of the sidebar (present in collapsed mode too) opens Settings. It exists for the case where no CLI is installed, or where you want a model the local CLI does not route to: enter a base URL and a key, and you can chat in the same window.
+
+- **Two protocols cover every vendor.** `OpenAI-compatible` (`POST <base>/chat/completions`) covers DeepSeek, Moonshot, Zhipu GLM, Qwen, SiliconFlow, OpenRouter, vLLM, Ollama, LM Studio and friends; `Anthropic Messages` (`POST <base>/v1/messages`) covers Anthropic and compatible gateways. The one-click presets are shortcuts only — the "custom" entry takes **any** base URL speaking either protocol.
+- **Custom models.** Type any model id by hand (including a vendor's own deployment name), or press "fetch models" to call `GET <base>/models` (`GET <base>/v1/models` for Anthropic) and pick from what the account really offers.
+- **Where the key lives.** A dedicated `settings` table in `agentdeck.db`, separate from the session snapshot: the snapshot is a cache the window rewrites constantly, and a credential should not travel with it. `/agents` reports only whether a key exists; the window reads the full config over a separate `settings-get` when you open Settings (same `127.0.0.1` + token). The outbound HTTP request is made by agentd, not by the renderer.
+- **What API mode cannot do.** It is chat-only — no file reads/writes, no command execution, no approval cards. Switch back to a CLI executor to change code; the UI says so explicitly.
+- **Cancel and errors.** Stop maps to `AbortController.abort()` for API turns. A non-2xx response shows the status and the first 300 characters of the body in the bubble, and a stream that ends with no text raises an explicit error instead of leaving an empty answer.
+
 ## Layout
 
 ```
 agentdeck/
 ├── src/                 React UI (components, glass styles, data.ts agent metadata)
 ├── src/lib/daemon.ts    WebSocket client for the sidecar
+├── src/components/SettingsDialog.tsx  API-key providers and custom models
 ├── daemon/src/index.ts  Bun sidecar: /health + WS prompt stream + CLI adapters
+├── daemon/src/providers.ts  API-key backends (OpenAI and Anthropic SSE)
 ├── src-tauri/           Rust shell, vibrancy, sidecar supervision, bundle config
 ├── scripts/             build-sidecar.sh, make-icon.py
 └── vite.config.ts       dev server on :1420
@@ -156,12 +168,135 @@ On current macOS the Gatekeeper dialog only offers **Done** and **Move to Trash*
 
 On Apple Silicon, download the **`aarch64.dmg`**: the `x64.dmg` contains a thin `x86_64` binary that needs Rosetta 2, and without Rosetta the process exits silently with no window. On Windows, "More info → Run anyway".
 
+### Install with curl
+
+No browser needed, and the quarantine flag is cleared in the same step:
+
+```bash
+# Apple Silicon
+curl -fsSL -o /tmp/AgentDeck.dmg \
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_aarch64.dmg
+# Intel
+# curl -fsSL -o /tmp/AgentDeck.dmg \
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_x64.dmg
+
+hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
+cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
+hdiutil detach "/Volumes/AgentDeck"
+xattr -dr com.apple.quarantine /Applications/AgentDeck.app
+open -a /Applications/AgentDeck.app
+```
+
+Or install straight from the `.app.tar.gz` (smaller download, you create the directory yourself):
+
+```bash
+arch=aarch64   # x64 on Intel
+curl -fsSL -o /tmp/AgentDeck.tar.gz \
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_${arch}.app.tar.gz"
+mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
+xattr -dr com.apple.quarantine /Applications/AgentDeck.app
+open -a /Applications/AgentDeck.app
+```
+
+Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.1_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`, or `sudo dpkg -i` the `.deb`. Windows (PowerShell): `Invoke-WebRequest -Uri <release>/AgentDeck_0.2.1_x64-setup.exe -OutFile AgentDeck-setup.exe`, then run it.
+
+> The `v0.2.1` above must match the tag you want; resolve the current one with `curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`. The `xattr` step is still required: an unsigned build fails Gatekeeper even when fetched with curl.
+
+### Homebrew
+
+Not in official `homebrew/cask` yet (see “Publishing a Homebrew cask” below). Until then, `scripts/install.sh` downloads the newest DMG, clears quarantine and installs into `/Applications`:
+
+```bash
+# latest tag
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
+
+# or pin a release
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.1 bash
+```
+
+It picks `aarch64.dmg` / `x64.dmg` from the CPU and uses `sudo` only if `/Applications` is not writable.
+
 - **Release notes live in `RELEASE_NOTES.md`.** The workflow renders it through `actions/github-script` (only the `{{tag}}` placeholder is substituted) and passes the result to `tauri-action`, so the notes can be edited like any other file.
 - **Pre-release is derived from the tag**: a tag containing a hyphen (`v0.2.2-rc1`, `v0.3.0-beta.2`) is marked *Pre-release*; a plain `v1.2.3` is a normal release. Nothing to change in the workflow to promote a build.
 
 ```bash
 git tag v0.2.1 && git push origin v0.2.1     # triggers the release job for all four targets
 ```
+
+## Publishing a Homebrew cask
+
+**Current state: it cannot go into official `homebrew/cask` yet — it fails two hard requirements, and `brew audit --new` rejects it.**
+
+1. **Gatekeeper.** Homebrew applies quarantine to cask downloads and lets Gatekeeper assess them; executable artifacts in official casks must pass on a default macOS configuration. This build is unsigned and un-notarized, so users must click *Open Anyway* or run `xattr` — exactly what the cask trust model forbids (Homebrew Security and Supply Chain → *Casks have a different trust model*). The first step is therefore **Developer ID signing + notarization + stapling**.
+2. **Notability.** A new package needs public interest beyond its author: a GitHub repo normally needs **30 forks / 30 watchers / 75 stars** (**90 / 90 / 225** for a self-submission by the owner). The repo must also be at least 30 days old. It is currently 0, so even once signed it belongs in a **personal tap** first.
+
+### What is already in place
+
+| Item | Status |
+| --- | --- |
+| Stable, versioned download URL (`/releases/download/<tag>/<file>`) | yes |
+| `version` and `sha256` derivable from the URL | yes — `brew create --cask <url>` fills them |
+| `livecheck` can see new releases | yes — the GitHub release URL works by default |
+| Both architectures (arm64 + Intel) | yes — two DMGs, `on_arm` / `on_intel` in the cask |
+| Developer ID signature + notarization + staple | no — needs Apple Developer Program ($99/yr) |
+| Notability threshold (stars/forks/watchers) | no — needs time and reach |
+| Distribute from a personal tap | needs `Casks/agentdeck.rb` committed |
+
+### Personal tap (available today)
+
+Add `Casks/agentdeck.rb` at the repo root (skeleton below), then:
+
+```bash
+brew tap Luzhaotian/agentdeck https://github.com/Luzhaotian/agentdeck
+brew install --cask agentdeck
+```
+
+`brew tap <user>/<repo> <url>` points at any repo; a separate `homebrew-agentdeck` repo works too. An unsigned build is fine in a **personal tap** (keep the checksum and warn in `caveats`); only the official tap enforces Gatekeeper.
+
+```ruby
+cask "agentdeck" do
+  version "0.2.1"
+  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.1_aarch64.dmg
+         intel: "…"   # shasum -a 256 AgentDeck_0.2.1_x64.dmg
+
+  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch == :arm ? "aarch64" : "x64"}.dmg"
+  name "AgentDeck"
+  desc "A desktop command deck for coding agents"
+  homepage "https://github.com/Luzhaotian/agentdeck"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  app "AgentDeck.app"
+
+  zap trash: [
+    "~/Library/Application Support/AgentDeck",
+    "~/Library/Caches/dev.agentdeck.app",
+  ]
+
+  caveats <<~EOS
+    This build is not signed or notarized. If macOS blocks it:
+      xattr -dr com.apple.quarantine "#{appdir}/AgentDeck.app"
+  EOS
+end
+```
+
+Notes:
+
+- The `arch == :arm ? "aarch64" : "x64"` interpolation maps one cask onto both DMGs. Do **not** use `version :latest` + `sha256 :no_check`; a personal tap should keep checksums, and the official tap does not exempt unsigned builds.
+- `app "AgentDeck.app"` is the only artifact stanza needed. `zap trash` removes the database and worktrees; leaving out `agentdeck.db` would leak the sessions.
+- Keep the `caveats` quarantine hint while unsigned and delete it once signing lands, before submitting to `homebrew-cask`.
+- Test locally before submitting: `brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`.
+
+### Checklist for official `homebrew/cask`
+
+1. Join the Apple Developer Program and create a **Developer ID Application** certificate.
+2. Sign the Tauri build (`bundle.macOS.signingIdentity`, or `APPLE_CERTIFICATE` / `APPLE_SIGNING_IDENTITY` in CI), then `notarytool submit --wait` + `xcrun stapler staple` in the release workflow.
+3. Verify: `spctl -a -vvv -t install AgentDeck.app` returns `accepted`, and `codesign -dv --verbose=4` shows the Developer ID.
+4. Meet the notability threshold (or argue the case in the PR), then open a PR with the DMG `sha256` and a passing `brew audit`.
+5. Once merged, `brew install --cask agentdeck` works; later tags need the cask bumped (autobump follows it automatically because the URL is versioned).
 
 ## Cross-platform notes
 
@@ -235,7 +370,7 @@ Adapter failures are translated instead of dumping raw CLI noise: `explainError(
 | Codex | `codex exec --json --skip-git-repo-check <text>` | Adapter parses `item.completed` / `agent_message`; the CLI is installed here but logged out, so the UI marks it 未登录 and a turn returns the 401 hint |
 | Qoder | `qoderclicn --acp` (ACP over stdio) | Real ACP client: handshake, streamed `session/update` chunks, permission requests answered from the 自动批准 switch |
 | OpenCode | `opencode acp` (ACP over stdio) | Same ACP client. Neither CLI is installed on this machine, so both are verified against the mock agent in `scripts/mock-acp-agent.ts` |
-| API Key 直连 | — | Removed from the sidebar; reserved for a custom provider form (Base URL + key) |
+| API-key direct | `POST <base>/chat/completions` or `POST <base>/v1/messages` (SSE) | Configured in Settings; `daemon/src/providers.ts` parses both SSE shapes, verified end to end against mock OpenAI and Anthropic servers, including cancellation |
 
 Two gotchas worth knowing:
 
@@ -255,4 +390,5 @@ Two gotchas worth knowing:
 9. ~~Opt-in 自动批准 switch, so the agent can actually run Bash/git/tests; off by default per app run.~~
 10. ~~Approval bus over `session/request_permission`: a card in the window, answered on a second socket, refused on timeout or close.~~ (ACP agents only; the CLI backends still need `canUseTool`.)
 11. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
-12. Sign, notarize, staple, ship a DMG and a Homebrew cask.
+12. ~~Settings pane: API-key access to any OpenAI/Anthropic-compatible model, with a custom base URL and custom model ids.~~
+13. Sign, notarize, staple, ship a DMG and a Homebrew cask.

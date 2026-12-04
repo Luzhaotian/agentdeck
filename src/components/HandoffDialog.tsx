@@ -2,6 +2,7 @@ import { ArrowRight, Check, FileText, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Message, Session } from "../data";
 import { agents } from "../data";
+import type { Agent } from "../data";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
 
@@ -16,6 +17,8 @@ type Props = {
   onClose: () => void;
   onImport: (ids: string[]) => void;
   onSwitch: (agentId: string, ids: string[]) => void;
+  /** CLI executors plus API providers; filters which targets can take over. */
+  catalog?: Agent[];
 };
 
 function textOf(messages: Message[] | undefined) {
@@ -34,6 +37,7 @@ export function HandoffDialog({
   onClose,
   onImport,
   onSwitch,
+  catalog = agents,
 }: Props) {
   const [selected, setSelected] = useState<string[]>([]);
   const [target, setTarget] = useState("claude");
@@ -47,7 +51,7 @@ export function HandoffDialog({
     if (!open) return;
     setSelected([]);
     const current = sessions.find((session) => session.id === currentId);
-    const fallback = agents.find((agent) => agent.id !== current?.agent) ?? agents[0];
+    const fallback = catalog.find((agent) => agent.id !== current?.agent) ?? catalog[0] ?? agents[0];
     setTarget(fallback.id);
   }, [open, sessions, currentId]);
 
@@ -101,7 +105,7 @@ export function HandoffDialog({
           <div className="border-b border-white/[0.06] px-5 py-3">
             <div className="text-[9.5px] uppercase tracking-[0.12em] text-white/28">接管的执行器</div>
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {agents
+              {catalog
                 .filter((agent) => agent.id !== sessions.find((s) => s.id === currentId)?.agent)
                 .map((agent) => (
                   <button
@@ -115,7 +119,7 @@ export function HandoffDialog({
                         : "border-white/[0.07] bg-white/[0.03] text-white/45 hover:bg-white/[0.06]",
                     )}
                   >
-                    <AgentBadge agentId={agent.id} size={15} />
+                    <AgentBadge agentId={agent.id} size={15} catalog={catalog} />
                     {agent.name}
                   </button>
                 ))}
@@ -156,7 +160,7 @@ export function HandoffDialog({
                   >
                     <Check size={10} strokeWidth={3.2} />
                   </span>
-                  <AgentBadge agentId={session.agent} size={18} className="mt-[1px]" />
+                  <AgentBadge agentId={session.agent} size={18} className="mt-[1px]" catalog={catalog} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate text-[11.5px] font-medium text-white/80">

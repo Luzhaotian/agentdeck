@@ -1,16 +1,19 @@
-import { agents } from "../data";
+import { agents, type Agent } from "../data";
 import { cn } from "../lib/cn";
 
 export function AgentBadge({
   agentId,
   size = 20,
   className,
+  catalog = agents,
 }: {
   agentId: string;
   size?: number;
   className?: string;
+  /** Full catalog (CLIs + API providers); defaults to the built-in CLIs. */
+  catalog?: Agent[];
 }) {
-  const agent = agents.find((item) => item.id === agentId) ?? agents[0];
+  const agent = catalog.find((item) => item.id === agentId) ?? catalog[0] ?? agents[0];
   return (
     <span
       className={cn(

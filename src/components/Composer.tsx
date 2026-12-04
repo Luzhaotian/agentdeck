@@ -8,6 +8,7 @@ import {
   Waypoints,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import type { Agent } from "../data";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
 
@@ -24,6 +25,10 @@ type Props = {
   worktreeBusy?: boolean;
   /** Whether the next turn may run Bash/git/tests without a permission prompt. */
   autoApprove?: boolean;
+  /** True for API-key backends: no worktree, no auto-approve, no local tools. */
+  apiMode?: boolean;
+  /** CLI executors plus API providers, for the model chip badge. */
+  catalog?: Agent[];
   onSend: (text: string) => void;
   onCancel: () => void;
   onOpenHandoff: () => void;
@@ -42,6 +47,8 @@ export function Composer({
   worktreeBranch,
   worktreeBusy,
   autoApprove,
+  apiMode,
+  catalog,
   onSend,
   onCancel,
   onOpenHandoff,
@@ -121,7 +128,8 @@ export function Composer({
             <button
               type="button"
               onClick={onToggleWorktree}
-              disabled={worktreeBusy}
+              disabled={worktreeBusy || apiMode}
+              hidden={apiMode}
               title={
                 worktreeBranch
                   ? `退出隔离工作树 ${worktreeBranch}`
@@ -140,6 +148,7 @@ export function Composer({
             <button
               type="button"
               onClick={onToggleAutoApprove}
+              hidden={apiMode}
               title={
                 autoApprove
                   ? "自动批准命令：开 · 执行器可以跑 Bash、git、测试，不再弹权限（点按关闭）"
@@ -157,7 +166,7 @@ export function Composer({
               {autoApprove ? "自动批准" : ""}
             </button>
             <div className="ml-2 flex items-center gap-1.5 rounded-[7px] border border-white/[0.06] bg-white/[0.035] px-1.5 py-[3px]">
-              <AgentBadge agentId={agentId} size={14} />
+              <AgentBadge agentId={agentId} size={14} catalog={catalog} />
               <span className="max-w-[150px] truncate text-[10px] text-white/45">{model}</span>
             </div>
 
@@ -184,7 +193,9 @@ export function Composer({
             </div>
           </div>
           <div className="mt-1.5 text-center text-[9px] tracking-[0.01em] text-white/18">
-            AgentDeck 会调用本机 CLI 并可能修改文件 · 每轮自动携带会话与交接摘要
+            {apiMode
+              ? "API Key 直连：只对话，不读写本机文件 · 每轮自动携带会话与交接摘要"
+              : "AgentDeck 会调用本机 CLI 并可能修改文件 · 每轮自动携带会话与交接摘要"}
           </div>
         </div>
       </div>

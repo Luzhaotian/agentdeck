@@ -66,9 +66,13 @@ jobs:
         with:
           script: |
             const fs = require("fs");
+            const tag = context.ref.replace(/^refs\/tags\//, "");
+            // {{tag}} keeps the v prefix (it is the git tag); {{version}} drops
+            // it, which is what the release asset filenames use.
             const body = fs
               .readFileSync("RELEASE_NOTES.md", "utf8")
-              .replace(/\{\{\s*tag\s*\}\}/g, context.ref.replace(/^refs\/tags\//, ""))
+              .replace(/\{\{\s*tag\s*\}\}/g, tag)
+              .replace(/\{\{\s*version\s*\}\}/g, tag.replace(/^v/, ""))
               .trim();
             core.setOutput("body", body);
 
@@ -99,6 +103,7 @@ jobs:
           name: bundle-${{ matrix.target }}
           path: |
             src-tauri/target/**/release/bundle/dmg/*.dmg
+            src-tauri/target/**/release/bundle/macos/*.app.tar.gz
             src-tauri/target/**/release/bundle/nsis/*.exe
             src-tauri/target/**/release/bundle/msi/*.msi
             src-tauri/target/**/release/bundle/deb/*.deb
