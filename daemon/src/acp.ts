@@ -10,6 +10,8 @@
 // to come from somewhere. Until the approval bus exists, the daemon answers it
 // from the 自动批准 switch.
 
+import { execArgv } from "./exec";
+
 export type AcpPermissionOption = { optionId: string; name: string; kind?: string };
 
 export type AcpHooks = {
@@ -40,7 +42,9 @@ export class AcpClient {
   }
 
   static start(bin: string, args: string[], cwd: string, hooks: AcpHooks): AcpClient {
-    const proc = Bun.spawn([bin, ...args], {
+    // Windows agent CLIs are usually .cmd shims, which Bun.spawn cannot exec
+    // directly; execArgv routes those through cmd.exe like the CLI adapters.
+    const proc = Bun.spawn(execArgv([bin, ...args]), {
       cwd,
       stdin: "pipe",
       stdout: "pipe",
@@ -160,10 +164,12 @@ export class AcpClient {
 
   private send(message: unknown) {
     if (this.closed) return;
+    const stdin = this.proc.stdin;
+    if (!stdin || typeof stdin === "number") return;
     try {
-      this.proc.stdin.write(JSON.stringify(message) + "\n");
+      stdin.write(JSON.stringify(message) + "\n");
       // Bun buffers the write; flush so the agent sees it immediately.
-      void (this.proc.stdin as any).flush?.();
+      stdin.flush();
     } catch {
       /* process gone */
     }

@@ -10,6 +10,8 @@ export type PermissionOption = { optionId: string; name: string; kind: string };
 
 export type PermissionRequest = {
   id: number;
+  /** UI session whose parked turn is waiting; used to route the reply. */
+  session?: string;
   title: string;
   kind: string;
   options: PermissionOption[];
@@ -22,12 +24,19 @@ export type PromptHandlers = {
   onMeta?: (meta: { model?: string; cwd?: string }) => void;
   /** An ACP agent is parked waiting for an approval; the turn does not move until it is answered. */
   onPermission?: (request: PermissionRequest) => void;
+  /**
+   * The turn ended before an answer arrived: cancelled, crashed or timed out.
+   * The card must go, or it would stay up for a turn that no longer exists.
+   */
+  onPermissionDrop?: () => void;
 };
 
 export type PromptOptions = {
   agent?: string;
   model?: string;
   cwd?: string;
+  /** UI session id; lets an approval reply be matched to this parked turn. */
+  session?: string;
   /** Absolute path of an isolated git worktree this turn should run in. */
   worktree?: string;
   /** Let the CLI run Bash/git/tests without a permission prompt. */
@@ -93,6 +102,8 @@ export type EnvInfo = {
   workspace: string;
   workspaceName: string;
   cwd: string;
+  /** Branch of the daemon workspace, when it is a git repo. */
+  branch?: string | null;
   version: string;
 };
 
@@ -229,6 +240,8 @@ function wsRequest<T>(payload: unknown, expect: string, timeoutMs = 4000): Promi
       };
       const timer = window.setTimeout(() => finish(null), timeoutMs);
       socket.onopen = () => socket.send(JSON.stringify(payload));
+      // The socket closes as soon as the reply is in; that is the normal path,
+      // not a failure, so never let it reject the request.
       socket.onmessage = (event) => {
         try {
           const data = JSON.parse(String(event.data));
@@ -291,9 +304,10 @@ export async function removeWorktree(
 export async function replyPermission(
   id: number,
   optionId: string | null,
+  session?: string,
 ): Promise<boolean> {
   const reply = await wsRequest<{ answered: boolean }>(
-    { type: "permission-reply", id, optionId },
+    { type: "permission-reply", id, optionId, session },
     "permission-ack",
     5000,
   );
@@ -327,6 +341,7 @@ export async function promptDaemon(
     } catch {
       /* noop */
     }
+    handlers.onPermissionDrop?.();
     handlers.onError(message);
   };
 
@@ -345,6 +360,7 @@ export async function promptDaemon(
         cwd: options.cwd,
         worktree: options.worktree,
         autoApprove: options.autoApprove === true,
+        session: options.session,
       }),
     );
   };
@@ -356,6 +372,7 @@ export async function promptDaemon(
       message?: string;
       model?: string;
       cwd?: string;
+      session?: string;
       id?: number;
       title?: string;
       kind?: string;
@@ -373,6 +390,7 @@ export async function promptDaemon(
     } else if (payload.type === "permission") {
       handlers.onPermission?.({
         id: Number(payload.id ?? 0),
+        session: payload.session,
         title: String(payload.title ?? "权限请求"),
         kind: String(payload.kind ?? ""),
         options: payload.options ?? [],
@@ -381,6 +399,9 @@ export async function promptDaemon(
       if (settled) return;
       settled = true;
       window.clearTimeout(timeout);
+      // The daemon has already settled any card it showed; a no-op when none
+      // exists, and a safety net when one arrived just before "done".
+      handlers.onPermissionDrop?.();
       socket.close();
       handlers.onDone();
     } else if (payload.type === "error") {

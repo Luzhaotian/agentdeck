@@ -1,10 +1,7 @@
 import {
   ArrowUp,
-  AtSign,
   Command,
   GitBranch,
-  Paperclip,
-  Plus,
   ShieldAlert,
   ShieldCheck,
   Square,
@@ -74,7 +71,7 @@ export function Composer({
       <div className="mx-auto w-full max-w-[780px]">
         <div className="mb-2 flex items-center gap-1.5 text-[9.5px] text-white/25">
           <span className="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-[1px]">
-            agentdeck / {worktreeBranch ?? branch ?? "main"}
+            agentdeck / {worktreeBranch ?? branch ?? "—"}
           </span>
           {worktreeBranch && (
             <span className="rounded border border-[#7fd4c1]/25 bg-[#7fd4c1]/[0.08] px-1.5 py-[1px] text-[#a8e6d8]/90">
@@ -101,7 +98,7 @@ export function Composer({
             ref={ref}
             rows={2}
             value={value}
-            placeholder="描述任务，或 @ 引用文件…"
+            placeholder="描述你要完成的任务…"
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -120,13 +117,6 @@ export function Composer({
               className="flex h-7 w-7 items-center justify-center rounded-[7px] text-white/32 transition hover:bg-white/[0.07] hover:text-white/65"
             >
               <Waypoints size={14} />
-            </button>
-            <button
-              type="button"
-              title="附加文件"
-              className="flex h-7 w-7 items-center justify-center rounded-[7px] text-white/32 transition hover:bg-white/[0.07] hover:text-white/65"
-            >
-              <Paperclip size={13} />
             </button>
             <button
               type="button"
@@ -166,14 +156,6 @@ export function Composer({
               {autoApprove ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
               {autoApprove ? "自动批准" : ""}
             </button>
-            <button
-              type="button"
-              title="引用文件"
-              className="flex h-7 w-7 items-center justify-center rounded-[7px] text-white/32 transition hover:bg-white/[0.07] hover:text-white/65"
-            >
-              <AtSign size={13} />
-            </button>
-
             <div className="ml-2 flex items-center gap-1.5 rounded-[7px] border border-white/[0.06] bg-white/[0.035] px-1.5 py-[3px]">
               <AgentBadge agentId={agentId} size={14} />
               <span className="max-w-[150px] truncate text-[10px] text-white/45">{model}</span>

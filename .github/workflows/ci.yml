@@ -21,7 +21,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
+      - name: Web (tsc + vite)
+        run: npm run build
+      - name: Daemon and scripts (tsc against bun types)
+        run: npm run typecheck:daemon
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist
@@ -63,6 +66,24 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/agents)
           echo "unauthenticated /agents -> $code"
           test "$code" = "401"
+
+      - name: ACP client against the mock agent
+        run: bun scripts/acp-selfcheck.ts
+
+      - name: Approval bus against the mock agent
+        # The mock is spawned through `scripts/mock-acp`, a POSIX sh wrapper;
+        # on Windows the ACP path is only type-checked (the CLI adapters are
+        # what exercise Windows shims).
+        if: runner.os != 'Windows'
+        run: |
+          bin=$(ls src-tauri/binaries/agentd-*)
+          AGENTD_PORT=18096 AGENTD_TOKEN=t AGENTD_DB="${RUNNER_TEMP:-/tmp}/approval.db" \
+            AGENTD_BIN_OPENCODE="$PWD/scripts/mock-acp" "$bin" &
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:18096/health > /dev/null; then break; fi
+            sleep 0.5
+          done
+          PORT=18096 TOKEN=t bun scripts/approval-probe.ts
 
   rust:
     name: Rust (${{ matrix.os }})

@@ -221,14 +221,19 @@ function ChangesTab({
   const [diff, setDiff] = useState<GitDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
 
+  // The panel stays mounted across session switches, so `cwd` has to be a
+  // dependency: a session pinned to a worktree must not keep reading the main
+  // checkout's tree (or its patch) after you switch to it.
   const refresh = useCallback(async () => {
     setLoading(true);
     const next = await loadGitState(cwd);
     setState(next);
     setLoading(false);
-  }, []);
+  }, [cwd]);
 
   useEffect(() => {
+    setSelected(null);
+    setDiff(null);
     void refresh();
   }, [refresh]);
 
@@ -256,7 +261,7 @@ function ChangesTab({
     return () => {
       alive = false;
     };
-  }, [selected]);
+  }, [selected, cwd]);
 
   const files = state?.files ?? [];
   const additions = files.reduce((sum, file) => sum + file.additions, 0);

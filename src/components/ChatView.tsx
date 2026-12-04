@@ -21,6 +21,13 @@ type Props = {
   onOpenHandoff: () => void;
 };
 
+function todayLabel() {
+  const now = new Date();
+  const month = now.getMonth() + 1;
+  const day = now.getDate();
+  return `今天 · ${month} 月 ${day} 日`;
+}
+
 export function ChatView({ messages, pending, agentId, onOpenHandoff }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -36,7 +43,7 @@ export function ChatView({ messages, pending, agentId, onOpenHandoff }: Props) {
         <div className="mb-5 flex items-center gap-3">
           <div className="h-px flex-1 bg-gradient-to-r from-transparent to-white/[0.07]" />
           <span className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-white/22">
-            今天 · 12 月 3 日
+            {todayLabel()}
           </span>
           <div className="h-px flex-1 bg-gradient-to-l from-transparent to-white/[0.07]" />
         </div>

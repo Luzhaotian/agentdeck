@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "typecheck:daemon": "tsc --noEmit -p tsconfig.daemon.json",
+    "check": "npm run build && npm run typecheck:daemon",
     "preview": "vite preview",
     "tauri": "tauri",
     "daemon:dev": "bun run daemon/src/index.ts",
@@ -23,6 +25,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
     "@tauri-apps/cli": "^2.0.0",
+    "@types/bun": "^1.1.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",

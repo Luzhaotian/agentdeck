@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Settings2 } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { agents } from "../data";
 import { cn } from "../lib/cn";
@@ -82,15 +82,6 @@ export function ModelPicker({ agentId, model, onChange, className }: Props) {
                   })}
                 </div>
               ))}
-            </div>
-            <div className="mt-1 border-t border-white/[0.07] pt-1">
-              <button
-                type="button"
-                className="flex w-full items-center gap-2 rounded-[9px] px-2 py-2 text-[11.5px] text-white/45 transition hover:bg-white/[0.05] hover:text-white/75"
-              >
-                <Settings2 size={13} />
-                管理提供商与 API Key…
-              </button>
             </div>
           </div>
         </>

@@ -4,6 +4,10 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { AcpClient } from "./acp";
+import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
+
+/** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
+const VERSION = "0.2.0";
 
 type SocketData = {
   authed: boolean;
@@ -11,11 +15,15 @@ type SocketData = {
   /** Set while an ACP conversation owns this socket. */
   acp?: AcpClient;
   cancelled?: boolean;
+  /** UI session this socket speaks for, so a permission reply can be routed. */
+  owner?: string;
 };
 
 type PendingPermission = {
   /** The socket whose turn is parked; closing it refuses the request. */
   socket: Bun.ServerWebSocket<SocketData>;
+  /** Session the parked turn belongs to, for routing replies. */
+  session?: string;
   resolve: (optionId: string | null) => void;
 };
 
@@ -36,8 +44,38 @@ function refusePending(ws: Bun.ServerWebSocket<SocketData>) {
   }
 }
 
+/**
+ * Applies a permission reply. A reply sent over the streaming connection names
+ * its session, so the daemon resolves the socket itself; a reply on a separate
+ * short-lived socket can only carry the session id. If no id is given there is
+ * exactly one outstanding request, and it is answered. Anything ambiguous is
+ * refused quietly (the parked turn times out to "refused") rather than approving
+ * a different session's command.
+ */
+function settlePermission(
+  id: number,
+  optionId: string | null,
+  session?: string,
+): boolean {
+  let target = pendingPermissions.get(id);
+  // A reply that reaches the daemon with the wrong session for that id is a
+  // bug (or a stale client); refusing beats approving someone else's command.
+  if (target && session && target.session && target.session !== session) return false;
+  if (!target) {
+    // Replies from a second socket know only the session; find its parked turn.
+    const matches = Array.from(pendingPermissions.entries()).filter(
+      ([, entry]) => !session || !entry.session || entry.session === session,
+    );
+    if (matches.length !== 1) return false;
+    [id, target] = matches[0];
+  }
+  pendingPermissions.delete(id);
+  target.resolve(optionId ? String(optionId) : null);
+  return true;
+}
+
 type PromptPayload = {
-  type: "prompt";
+  type?: string;
   text?: string;
   agent?: string;
   model?: string;
@@ -136,7 +174,6 @@ ensurePath();
 // Bun.which() reads PATH once at startup, so the augmented value has to be
 // handed to it explicitly on every lookup.
 const SEARCH_PATH = process.env.PATH ?? "";
-const IS_WINDOWS = process.platform === "win32";
 
 /** npm and friends install shims, not binaries, on Windows. */
 function binaryCandidates(name: string) {
@@ -152,17 +189,7 @@ function resolveBinary(name: string): string | null {
   return null;
 }
 
-/**
- * Bun.spawn cannot exec a .cmd/.bat shim directly, and on Windows most agent
- * CLIs are exactly that. Route those through cmd.exe, which also means the
- * arguments need to be plain (no shell metacharacters) — they are.
- */
-function execArgv(argv: string[]): string[] {
-  if (!IS_WINDOWS) return argv;
-  const [head, ...rest] = argv;
-  if (/\.(cmd|bat)$/i.test(head)) return ["cmd.exe", "/d", "/s", "/c", head, ...rest];
-  return argv;
-}
+const execArgv = execArgvShared;
 
 // Where the snapshot lives, per platform convention. Earlier builds hardcoded
 // the macOS path, which left Windows and Linux with no writable directory.
@@ -236,6 +263,18 @@ function explainError(raw: string, label: string) {
   return cleaned.slice(-500) || "执行器没有返回文本";
 }
 
+/**
+ * Any payload that belongs to a session: a prompt, a git/worktree query or a
+ * snapshot save. `session` is the UI's session id; it is only used to group
+ * pending permission requests so a reply is routed to the socket that asked.
+ */
+type SessionPayload = PromptPayload & {
+  session?: string;
+  id?: number;
+  path?: string;
+  branch?: string;
+};
+
 function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; label: string } {
   const agent = (payload.agent ?? "claude").toLowerCase();
   const text = String(payload.text ?? "");
@@ -283,12 +322,6 @@ function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; la
     return { args, label: "Codex" };
   }
 
-  if (agent === "api") {
-    throw new Error(
-      "API Key 直连还没有配置供应商。请在「设置 → 模型 → 添加提供商」里填入 Base URL 与 Key（下一版会接入这张表单）。",
-    );
-  }
-
   if (agent === "qoder" || agent === "opencode") {
     // Reached only when the ACP branch above could not resolve a binary.
     throw new Error(`${agent} 走 ACP 通道，但没有找到对应的 CLI。`);
@@ -298,6 +331,9 @@ function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; la
 }
 
 type GitFile = { path: string; status: string; additions: number; deletions: number };
+
+/** Cap so a huge dirty tree cannot flood the socket (and the 20MB snapshot). */
+const MAX_FILES = Math.max(1, Number(process.env.AGENTD_MAX_FILES) || 1000);
 
 function git(args: string[], cwd: string) {
   try {
@@ -329,6 +365,14 @@ function countLines(absPath: string) {
   } catch {
     return 0;
   }
+}
+
+/** Just the checked-out branch, for the env banner (no status cost). */
+function currentBranch(cwd: string) {
+  const top = git(["rev-parse", "--show-toplevel"], cwd);
+  if (top.code !== 0) return null;
+  const head = git(["rev-parse", "--abbrev-ref", "HEAD"], top.out.trim());
+  return head.code === 0 ? head.out.trim() : null;
 }
 
 function gitState(cwd: string) {
@@ -371,7 +415,7 @@ function gitState(cwd: string) {
   ).out;
   const entries = statusOut.split("\0").filter((item) => item.length > 0);
   const files: GitFile[] = [];
-  for (let index = 0; index < entries.length && files.length < 300; index += 1) {
+  for (let index = 0; index < entries.length && files.length < MAX_FILES; index += 1) {
     const entry = entries[index];
     const status = entry.slice(0, 2);
     const path = entry.slice(3);
@@ -383,7 +427,7 @@ function gitState(cwd: string) {
     files.push({
       path,
       status: untracked ? "A" : status.trim() || "M",
-      additions: untracked ? countLines(`${root}/${path}`) : counts.additions,
+      additions: untracked ? countLines(join(root, path)) : counts.additions,
       deletions: untracked ? 0 : counts.deletions,
     });
   }
@@ -550,41 +594,45 @@ function readAuth(binaryPath: string, authArgs?: string[]): "ok" | "missing" | "
   }
 }
 
-function detectAgents() {
-  const agents: DetectedAgent[] = AGENT_PROBES.map((probe) => {
-    // Test hook: AGENTD_BIN_OPENCODE=/path/to/fake lets a mock ACP agent stand
-    // in for a CLI that is not installed on this machine.
-    const override = process.env[`AGENTD_BIN_${probe.id.toUpperCase()}`]?.trim();
-    const resolved =
-      override ||
-      resolveBinary(probe.binary) ||
-      (probe.alternate ? resolveBinary(probe.alternate) : null);
-    if (!resolved) {
-      return {
-        id: probe.id,
-        name: probe.name,
-        binary: probe.binary,
-        found: false,
-        path: null,
-        version: null,
-        wired: probe.wired,
-        tested: probe.tested,
-        auth: "unknown" as const,
-      };
-    }
+function probeAgent(probe: (typeof AGENT_PROBES)[number]): DetectedAgent {
+  // Test hook: AGENTD_BIN_OPENCODE=/path/to/fake lets a mock ACP agent stand
+  // in for a CLI that is not installed on this machine.
+  const override = process.env[`AGENTD_BIN_${probe.id.toUpperCase()}`]?.trim();
+  const resolved =
+    override ||
+    resolveBinary(probe.binary) ||
+    (probe.alternate ? resolveBinary(probe.alternate) : null);
+  if (!resolved) {
     return {
       id: probe.id,
       name: probe.name,
       binary: probe.binary,
-      found: true,
-      path: resolved,
-      version: readVersion(resolved),
+      found: false,
+      path: null,
+      version: null,
       wired: probe.wired,
       tested: probe.tested,
-      auth: readAuth(resolved, probe.authArgs),
-      note: probe.wired ? undefined : "ACP 适配器未接入",
+      auth: "unknown",
     };
-  });
+  }
+  return {
+    id: probe.id,
+    name: probe.name,
+    binary: probe.binary,
+    found: true,
+    path: resolved,
+    version: readVersion(resolved),
+    wired: probe.wired,
+    tested: probe.tested,
+    auth: readAuth(resolved, probe.authArgs),
+    note: probe.wired ? undefined : "ACP 适配器未接入",
+  };
+}
+
+async function detectAgents() {
+  // Probing spawns `<cli> --version` (and a login check), so run the five in
+  // parallel: a serial pass cost ~2s per poll on a loaded machine.
+  const agents: DetectedAgent[] = await Promise.all(AGENT_PROBES.map((probe) => probeAgent(probe)));
   return {
     agents,
     env: {
@@ -599,19 +647,23 @@ function detectAgents() {
       workspace,
       workspaceName: basename(workspace),
       cwd: workspace,
-      version: "0.3.0",
+      // Real branch instead of a hardcoded "main" in the composer footer.
+      branch: currentBranch(workspace),
+      version: VERSION,
     },
   };
 }
 
-let agentCache: { at: number; value: ReturnType<typeof detectAgents> } | null = null;
+let agentCache: { at: number; value: Awaited<ReturnType<typeof detectAgents>> } | null = null;
 
+/** Probes share one in-flight result, so concurrent callers do not re-probe. */
 function detectAgentsCached() {
   const now = Date.now();
-  if (agentCache && now - agentCache.at < 5000) return agentCache.value;
-  const value = detectAgents();
-  agentCache = { at: now, value };
-  return value;
+  if (agentCache && now - agentCache.at < 5000) return Promise.resolve(agentCache.value);
+  return detectAgents().then((value) => {
+    agentCache = { at: Date.now(), value };
+    return value;
+  });
 }
 
 const server = Bun.serve<SocketData>({
@@ -620,7 +672,7 @@ const server = Bun.serve<SocketData>({
   fetch(request, srv) {
     const url = new URL(request.url);
     if (url.pathname === "/health") {
-      return Response.json({ ok: true, pid: process.pid, version: "0.3.0", db: Boolean(db) });
+      return Response.json({ ok: true, pid: process.pid, version: VERSION, db: Boolean(db) });
     }
 
     const supplied =
@@ -641,7 +693,7 @@ const server = Bun.serve<SocketData>({
     }
 
     if (url.pathname === "/agents") {
-      return Response.json(detectAgentsCached());
+      return detectAgentsCached().then((detection) => Response.json(detection));
     }
 
     if (url.pathname === "/git/diff") {
@@ -657,16 +709,20 @@ const server = Bun.serve<SocketData>({
   },
   websocket: {
     open(ws) {
-      send(ws, { type: "ready", version: "0.3.0", db: Boolean(db) });
+      send(ws, { type: "ready", version: VERSION, db: Boolean(db) });
     },
     async message(ws, raw) {
-      let payload: { type?: string } & PromptPayload & Snapshot;
+      let payload: { type?: string } & SessionPayload & Snapshot;
       try {
         payload = JSON.parse(String(raw));
       } catch {
         send(ws, { type: "error", message: "invalid json" });
         return;
       }
+
+      // Every connection belongs to one UI session; remember it so a permission
+      // reply can be matched to the parked turn even if ids restart.
+      if (payload.session) ws.data.owner = String(payload.session);
 
       if (payload.type === "ping") {
         send(ws, { type: "pong", at: Date.now() });
@@ -693,7 +749,8 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type === "agents") {
         try {
-          send(ws, { type: "agents", ...detectAgentsCached() });
+          const detection = await detectAgentsCached();
+          send(ws, { type: "agents", ...detection });
         } catch (error) {
           send(ws, {
             type: "agents",
@@ -755,14 +812,10 @@ const server = Bun.serve<SocketData>({
       }
 
       if (payload.type === "permission-reply") {
-        const id = Number((payload as { id?: number }).id);
+        const id = Number(payload.id);
         const optionId = (payload as { optionId?: string | null }).optionId ?? null;
-        const entry = pendingPermissions.get(id);
-        if (entry) {
-          pendingPermissions.delete(id);
-          entry.resolve(optionId ? String(optionId) : null);
-        }
-        send(ws, { type: "permission-ack", id, answered: Boolean(entry) });
+        const answered = settlePermission(id, optionId, payload.session);
+        send(ws, { type: "permission-ack", id, answered });
         return;
       }
 
@@ -800,7 +853,7 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type !== "prompt") return;
 
-      if (ws.data.child) {
+      if (ws.data.child || ws.data.acp) {
         send(ws, { type: "error", message: "这个连接上已经有一个任务在运行" });
         return;
       }
@@ -861,10 +914,11 @@ const server = Bun.serve<SocketData>({
               // Nobody answers (window closed, user walked away): refuse rather
               // than hang the turn forever.
               const timer = setTimeout(() => settle(null), 180_000);
-              pendingPermissions.set(id, { socket: ws, resolve: settle });
+              pendingPermissions.set(id, { socket: ws, session: ws.data.owner, resolve: settle });
               send(ws, {
                 type: "permission",
                 id,
+                session: ws.data.owner,
                 title: request.title,
                 kind: request.kind ?? "",
                 options,

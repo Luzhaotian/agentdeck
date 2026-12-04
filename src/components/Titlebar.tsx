@@ -1,4 +1,4 @@
-import { ChevronRight, PanelRight, Search, SlidersHorizontal, Waypoints } from "lucide-react";
+import { ChevronRight, PanelRight, Waypoints } from "lucide-react";
 import type { Session } from "../data";
 import { cn } from "../lib/cn";
 import { ModelPicker } from "./ModelPicker";
@@ -59,20 +59,6 @@ export function Titlebar({
         >
           <Waypoints size={13} />
           交接
-        </button>
-        <button
-          type="button"
-          title="搜索 ⌘K"
-          className="no-drag flex h-8 w-8 items-center justify-center rounded-[9px] text-white/32 transition hover:bg-white/[0.06] hover:text-white/70"
-        >
-          <Search size={14} />
-        </button>
-        <button
-          type="button"
-          title="会话参数"
-          className="no-drag flex h-8 w-8 items-center justify-center rounded-[9px] text-white/32 transition hover:bg-white/[0.06] hover:text-white/70"
-        >
-          <SlidersHorizontal size={14} />
         </button>
         <div className="mx-1 h-4 w-px bg-white/[0.07]" />
         <ModelPicker agentId={agentId} model={model} onChange={onModelChange} />

@@ -48,15 +48,15 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 ## Sessions, handoff and cancellation
 
 - **Persistence.** `bun:sqlite` keeps one JSON snapshot (`snapshot` table, row id 1) at `~/Library/Application Support/AgentDeck/agentdeck.db`; override with `AGENTD_DB`. The UI hydrates on boot, then debounces a `save` every 700 ms, so a restart restores sessions, messages and handoff links. Delete the file to start from an empty deck (there is no seed data any more).
-- **Grouped sidebar.** Sessions are grouped under their agent (Claude Code, Codex, Cursor Agent, Qoder, OpenCode, API Key) with a count and a per-agent `+`; collapsed mode keeps a badge and a plus per agent.
-- **Handoff.** `交接` (⇧⌘H) opens `src/components/HandoffDialog.tsx`. Import attaches another session's transcript to the current one (`session.handoffs`); switching to another agent clones the messages into a new session and marks it `inheritedFrom`. Both end up in `buildPrompt()` (`src/lib/context.ts`): recent transcript capped at 14k chars, each handoff summary capped at 2.6k, so every turn re-sends the relevant context instead of relying on the CLI's memory.
+- **Grouped sidebar.** Sessions are grouped under their agent (Claude Code, Codex, Cursor Agent, Qoder, OpenCode) with a count and a per-agent `+`; collapsed mode keeps a badge and a plus per agent. Within a group, sessions are separated by 今天 / 昨天 / 更早, computed from each session's `updatedAt`; the first message becomes the session title.
+- **Handoff.** `交接` (⇧⌘H) opens `src/components/HandoffDialog.tsx`. Import attaches another session's transcript to the current one (`session.handoffs`); switching to another agent clones the messages into a new session and marks it `inheritedFrom`. Both end up in `buildPrompt()` (`src/lib/context.ts`): recent transcript capped at 14k chars, each handoff summary capped at 2.6k, so every turn re-sends the relevant context instead of relying on the CLI's memory. The handoff summary is read from that other session's own transcript; the active session is sent as history only, and the current request appears once.
 - **Cancel.** The stop button sends `{type:"cancel"}` over the socket; the sidecar `SIGTERM`s the child, `SIGKILL`s it 2.5 s later, answers `done{cancelled:true}`, and the UI appends `已停止这一轮执行。` while keeping the partial answer.
 - **Quota guard.** If an agent reports a quota/auth failure, the UI shows a banner with a handoff CTA instead of silently dying.
 
 ## Real git changes in the `变更` tab
 
 - The sidecar answers two requests against the workspace it runs in: `{type:"git",cwd?}` → `git-state` and `{type:"git-diff",cwd?,path}` → `git-diff`. HTTP twins `GET /git` and `GET /git/diff?path=` exist for curl debugging, but the WebView uses the socket because a `fetch` from `localhost:1420` to `127.0.0.1:<port>` is cross-origin.
-- `gitState()` runs `rev-parse --show-toplevel`, `rev-list --left-right --count @{upstream}...HEAD` (ahead/behind), `git diff --numstat HEAD` (line counts) and `git status --porcelain=v1 -z --untracked-files=all`. Untracked files show as `A` with their real line count; at most 300 files are listed.
+- `gitState()` runs `rev-parse --show-toplevel`, `rev-list --left-right --count @{upstream}...HEAD` (ahead/behind), `git diff --numstat HEAD` (line counts) and `git status --porcelain=v1 -z --untracked-files=all`. Untracked files show as `A` with their real line count; the list is capped at 1000 files (`AGENTD_MAX_FILES` overrides), and the composer footer counts the same set.
 - `gitDiff()` returns `git diff HEAD -- <path>` for tracked files and `git diff --no-index /dev/null <path>` for new ones, truncated at 80k chars.
 - The pane (first block of `src/components/ContextPanel.tsx`) shows branch, `N 个文件 · +x −y`, ↑ahead/↓behind, one row per file, and on click the colored unified patch. The composer footer now reads the same source instead of the old hardcoded `2 files changed`.
 - Click handlers are ordinary `onClick`; synthetic pointer clicks coming from automation sometimes miss inside the scrolling pane, so tests drive the rows through the accessibility tree (`AXButton "M src/App.tsx +19 −2"`).
@@ -66,7 +66,7 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 
 A session can be pinched off into its own git worktree so a risky turn never touches the branch you are sitting on.
 
-- The composer's branch button (between the paperclip and `@`) toggles it. Enabling calls `{type:"worktree-create",cwd}` → the sidecar runs `git rev-parse --show-toplevel`, then `git worktree add -b agentdeck/run-<YYYYMMDD-HHMMSS> <path> HEAD`. The session stores `{path, branch}`, and every later prompt runs with that `cwd` — the `meta` event reports it, so the UI and the `变更` pane both follow the worktree, not the main checkout.
+- The composer's branch button (between 交接 and 自动批准) toggles it. Enabling calls `{type:"worktree-create",cwd}` → the sidecar runs `git rev-parse --show-toplevel`, then `git worktree add -b agentdeck/run-<YYYYMMDD-HHMMSS> <path> HEAD`. The session stores `{path, branch}`, and every later prompt runs with that `cwd` — the `meta` event reports it, so the UI and the `变更` pane both follow the worktree, not the main checkout.
 - **Worktrees live outside the repository**: `~/Library/Application Support/AgentDeck/worktrees/<repo>-run-…` (`appDataDir()`). Putting them under `<repo>/.agentdeck` looked tidier but the Vite dev server watched the new `index.html`/`tsconfig.json` and forced a full page reload, which reset React state and lost the just-created worktree. `vite.config.ts` also ignores `**/.agentdeck/**` for the same reason.
 - **Clean-tree guard.** Disabling calls `{type:"worktree-remove"}`; the sidecar refuses while `git status --porcelain` in that worktree is non-empty, answering `工作树里还有 N 个未提交的改动（…）。先提交或丢弃，再退出隔离。` so a click can never silently drop an agent's work. Once the tree is clean it runs `worktree remove --force`, `worktree prune` and `branch -D`.
 - Verified end to end: a prompt told the agent to write a file, the file appeared only inside the worktree, the session survived a restart still pointing at it, exit was refused while dirty and succeeded after committing.
@@ -82,6 +82,7 @@ ACP agents send `session/request_permission` in the middle of a turn, which is a
 Details that are not obvious from the outside:
 
 - The pending request lives in a daemon-wide map, not on the socket, because the reply arrives on a different connection.
+- A reply is routed by the **session id** carried on both the event and the reply, not by the daemon-local request id alone, so two sessions parked at the same time each get their own answer. A reply whose id and session disagree is refused.
 - 180s with no answer counts as a refusal, and closing the window refuses everything it owns, so a parked turn can never leak a child process.
 - Cancelling a turn while a card is up refuses the request first and then cancels the turn.
 - With 自动批准 on, the card never appears: the daemon picks the first `allow_*` option itself.
@@ -119,6 +120,7 @@ Verified without Qoder/OpenCode installed:
 
 - `scripts/mock-acp-agent.ts` implements just enough of the server side (`session/update` chunks, a permission request, `session/cancel`).
 - `bun scripts/acp-selfcheck.ts` drives it through the real client: approval granted → `end_turn` + `权限已允许`; approval refused → `refusal` + `权限被拒绝`.
+- `bun scripts/approval-probe.ts` drives the approval bus through a running sidecar: allow, refuse, and two turns parked at once answered by session id (CI runs it on macOS and Linux).
 - The sidecar accepts `AGENTD_BIN_<AGENT>` as a test hook (`AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`), so the whole app can run an ACP turn even when the CLI is missing.
 - Turn-level checks: with 自动批准 on the turn streams chunks and ends `stopReason=end_turn`; with it off it ends `refusal`; cancelling a slow turn returns `done{cancelled:true}` and leaves no agent process behind.
 
@@ -138,11 +140,11 @@ agentdeck/
 
 `.github/workflows/ci.yml` runs on every push to `main` and every PR, in three jobs:
 
-1. **web** — `npm ci` + `npm run build` (`tsc --noEmit` and the Vite bundle), uploading `dist`.
-2. **sidecar** — a matrix over `ubuntu-latest`, `macos-latest` and `windows-latest`: compile `daemon/src/index.ts` with Bun for the host, boot it, assert `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one. All of that lives in a single step on purpose: the sidecar exits as soon as its parent goes away, so it cannot survive into a later step.
+1. **web** — `npm ci`, `npm run build` (`tsc --noEmit` and the Vite bundle) and `npm run typecheck:daemon` (the sidecar's TypeScript checked against `@types/bun` via `tsconfig.daemon.json`), uploading `dist`.
+2. **sidecar** — a matrix over `ubuntu-latest`, `macos-latest` and `windows-latest`: compile `daemon/src/index.ts` with Bun for the host, boot it, assert `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one. Then two protocol checks against the mock agent: `bun scripts/acp-selfcheck.ts` (the ACP client's allow/refuse paths) and `bun scripts/approval-probe.ts` (the approval bus, including two turns parked at once and a reply routed by session rather than by a stale id). Boot-and-check lives in a single step on purpose: the sidecar exits as soon as its parent goes away, so it cannot survive into a later step. The mock is wired in with `AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`.
 3. **rust** — `cargo check --all-targets` on `src-tauri`, matrix over macOS, Windows and Ubuntu 22.04 (with the Qt/WebKitGTK dev packages installed), after building the sidecar Tauri will bundle.
 
-`.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (`macos-13`), Windows x64 (NSIS) and Linux x64 (deb + AppImage) — attaching each bundle to the GitHub release. All of them are **unsigned**: macOS needs an Apple Developer ID for Gatekeeper, Windows needs a code-signing certificate for SmartScreen. Until then, right-click → Open (or `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`) on macOS, "More info → Run anyway" on Windows.
+`.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (cross-compiled from an arm64 runner so it does not wait hours for the last Intel image), Windows x64 (NSIS) and Linux x64 (deb + AppImage) — attaching each bundle to the GitHub release. All of them are **unsigned**: macOS needs an Apple Developer ID for Gatekeeper, Windows needs a code-signing certificate for SmartScreen. Until then, right-click → Open (or `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`) on macOS, "More info → Run anyway" on Windows.
 
 ```bash
 git tag v0.2.0 && git push origin v0.2.0     # triggers the release job for all four targets

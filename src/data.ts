@@ -42,7 +42,22 @@ export type Session = {
   inheritedFrom?: string;
   /** Isolated git worktree this session's turns run in, if the user opted in. */
   worktree?: { path: string; branch: string };
+  /** ISO timestamp the session was created / last worked on. */
+  createdAt?: string;
+  updatedAt?: string;
 };
+
+/** 今天 / 昨天 / 更早 for a session's last activity, computed at render time. */
+export function sessionGroup(session: Session): Session["group"] {
+  const stamp = session.updatedAt ?? session.createdAt;
+  if (!stamp) return session.group;
+  const then = new Date(stamp).getTime();
+  if (Number.isNaN(then)) return session.group;
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const elapsed = startOfToday.getTime() - then;
+  return elapsed < 0 ? "今天" : elapsed < 86_400_000 ? "昨天" : "更早";
+}
 
 export type Agent = {
   id: string;

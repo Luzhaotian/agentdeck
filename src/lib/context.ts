@@ -35,13 +35,18 @@ export function transcript(messages: Message[], limit = MAX_CONTEXT) {
 export function buildPrompt(
   text: string,
   options: {
+    /** The active session's transcript, already including the current turn. */
     messages: Message[];
+    /** All transcripts by session id, so a handoff reads the *other* session. */
+    allMessages?: Record<string, Message[]>;
     sessions: Session[];
     handoffs: string[];
     cwd?: string;
+    /** Skip the history block; the current request is the only new content. */
+    skipHistory?: boolean;
   },
 ) {
-  const { messages, sessions, handoffs, cwd } = options;
+  const { messages, allMessages, sessions, handoffs, cwd, skipHistory } = options;
   const parts: string[] = [];
 
   parts.push(
@@ -52,7 +57,7 @@ export function buildPrompt(
 
   if (cwd) parts.push(`工作目录：${cwd}`);
 
-  const history = transcript(messages);
+  const history = skipHistory ? "" : transcript(messages);
   if (history) parts.push(`## 本会话记录\n${history}`);
 
   if (handoffs.length) {
@@ -60,11 +65,14 @@ export function buildPrompt(
     for (const id of handoffs) {
       const session = sessions.find((item) => item.id === id);
       if (!session) continue;
-      const source = transcript(messages, MAX_HANDOFF);
-      if (!source) continue;
+      // The handoff is another session's transcript; falling back to the active
+      // one would silently summarise the wrong conversation.
+      const source = allMessages?.[id] ?? [];
+      const summary = transcript(source, MAX_HANDOFF);
+      if (!summary) continue;
       const agent = agents.find((item) => item.id === session.agent)?.name ?? session.agent;
       sections.push(
-        `### ${agent} · ${session.title}（${session.time}）\n${source}`,
+        `### ${agent} · ${session.title}（${session.time}）\n${summary}`,
       );
     }
     if (sections.length) {

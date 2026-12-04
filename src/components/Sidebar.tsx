@@ -10,9 +10,9 @@ import {
   Sparkles,
   TerminalSquare,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../data";
-import { agents } from "../data";
+import { agents, sessionGroup } from "../data";
 import { cn } from "../lib/cn";
 import type { DetectedAgent, EnvInfo } from "../lib/daemon";
 import { AgentBadge } from "./AgentBadge";
@@ -49,6 +49,17 @@ export function Sidebar({
   onOpenHandoff,
 }: Props) {
   const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // ⌘K is advertised in the search box; the app dispatches this event.
+  useEffect(() => {
+    const focus = () => {
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    };
+    window.addEventListener("agentdeck:focus-search", focus);
+    return () => window.removeEventListener("agentdeck:focus-search", focus);
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -160,8 +171,15 @@ export function Sidebar({
             <div className="mt-2 flex h-[30px] items-center gap-2 rounded-[9px] border border-white/[0.055] bg-black/15 px-2.5 text-white/25 focus-within:border-white/[0.12]">
               <Search size={12} />
               <input
+                ref={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    setQuery("");
+                    event.currentTarget.blur();
+                  }
+                }}
                 placeholder="搜索会话"
                 className="min-w-0 flex-1 bg-transparent text-[11px] text-white/70 outline-none placeholder:text-white/25"
               />
@@ -267,8 +285,14 @@ export function Sidebar({
               )}
 
               <div className="space-y-0.5">
-                {items.map((session) => {
+                {items.map((session, index) => {
                   const active = session.id === activeId;
+                  // Buckets are derived from the timestamp on every render, so
+                  // a session opened yesterday does not stay under 今天.
+                  const group = sessionGroup(session);
+                  const previous = items[index - 1];
+                  const newGroup =
+                    !collapsed && !query && (!previous || group !== sessionGroup(previous));
                   if (collapsed) {
                     return (
                       <button
@@ -291,8 +315,13 @@ export function Sidebar({
                     );
                   }
                   return (
+                    <div key={session.id}>
+                      {newGroup && (
+                        <div className="mt-1.5 px-2 pb-0.5 pt-1 text-[8.5px] uppercase tracking-[0.12em] text-white/18">
+                          {group}
+                        </div>
+                      )}
                     <button
-                      key={session.id}
                       type="button"
                       onClick={() => onSelect(session.id)}
                       className={cn(
@@ -340,6 +369,7 @@ export function Sidebar({
                         </span>
                       </span>
                     </button>
+                    </div>
                   );
                 })}
               </div>

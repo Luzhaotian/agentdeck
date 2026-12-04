@@ -41,23 +41,27 @@ const fallbackSession: Session = {
   preview: "从左侧选一个执行器开始",
   agent: "claude",
   model: "Claude Sonnet 4.5",
-  time: "刚刚",
+  time: nowTime(),
   group: "今天",
   state: "idle",
 };
 
 function buildSession(meta: Agent): Session {
+  const now = new Date().toISOString();
   return {
     id: "s" + Date.now() + Math.random().toString(16).slice(2, 6),
     title: "未命名会话",
     preview: meta.tagline,
     agent: meta.id,
     model: meta.defaultModel,
-    time: "刚刚",
+    time: nowTime(),
     group: "今天",
     state: "idle",
+    createdAt: now,
+    updatedAt: now,
   };
 }
+
 
 export default function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -211,7 +215,14 @@ export default function App() {
     setModel(nextModel);
     setSessions((prev) =>
       prev.map((item) =>
-        item.id === activeId ? { ...item, agent: nextAgent, model: nextModel } : item,
+        item.id === activeId
+          ? {
+              ...item,
+              agent: nextAgent,
+              model: nextModel,
+              updatedAt: new Date().toISOString(),
+            }
+          : item,
       ),
     );
   };
@@ -261,9 +272,11 @@ export default function App() {
       blocks: [{ kind: "text", text }],
     };
 
-    const history = [...(messages[targetId] ?? []), userMessage].filter(
-      (message) => message.role !== "assistant" || message.blocks.some((b) => b.kind === "text" && b.text),
-    );
+    // The transcript sent to the CLI is the conversation *before* this turn;
+    // buildPrompt appends the current request itself, so passing the new user
+    // message too would send the same question twice.
+    const history = messages[targetId] ?? [];
+    const startsConversation = history.length === 0;
 
     setMessages((prev) => ({
       ...prev,
@@ -275,9 +288,12 @@ export default function App() {
         item.id === targetId
           ? {
               ...item,
+              // The first message is the best title a session will ever get.
+              title: startsConversation ? text.slice(0, 32) : item.title,
               state: "running",
               preview: text.slice(0, 46),
-              time: "刚刚",
+              time: nowTime(),
+              updatedAt: new Date().toISOString(),
             }
           : item,
       ),
@@ -319,6 +335,7 @@ export default function App() {
     const cliModel = meta?.cliModels?.[targetSession.model];
     const prompt = buildPrompt(text, {
       messages: history,
+      allMessages: messages,
       sessions,
       handoffs: targetSession.handoffs ?? [],
     });
@@ -337,7 +354,16 @@ export default function App() {
           setModel(info.model);
         },
         onPermission: (request) =>
-          setPermissions((prev) => [...prev.filter((item) => item.id !== request.id), request]),
+          setPermissions((prev) => [
+            ...prev.filter((item) => item.id !== request.id),
+            // Session comes from the socket; keep targetId as a fallback so the
+            // reply is still routed when the daemon omitted it.
+            { ...request, session: request.session ?? targetId },
+          ]),
+        // Only this session's cards belong to this turn; another session may be
+        // parked behind its own card and must not be dismissed by our done.
+        onPermissionDrop: () =>
+          setPermissions((prev) => prev.filter((item) => item.session !== targetId)),
         onDone: () => finishTurn(targetId),
         onError: (message) => {
           updateAssistant((current) => (current ? current + "\n\n" : "") + "⚠️ " + message);
@@ -352,6 +378,7 @@ export default function App() {
         model: cliModel,
         worktree: targetSession.worktree?.path,
         autoApprove,
+        session: targetId,
       },
     )
       .then((dispose) => {
@@ -365,8 +392,9 @@ export default function App() {
   };
 
   const answerPermission = (id: number, optionId: string | null) => {
+    const request = permissions.find((item) => item.id === id);
     setPermissions((prev) => prev.filter((item) => item.id !== id));
-    void replyPermission(id, optionId).then((answered) => {
+    void replyPermission(id, optionId, request?.session ?? activeId).then((answered) => {
       if (!answered) setNotice("这条审批已经失效（执行器那一轮可能已经结束）");
     });
   };
@@ -483,6 +511,8 @@ export default function App() {
   useEffect(() => {
     if (pending[activeId]) return;
     let alive = true;
+    // The pane and the composer footer need the worktree branch too, so it is a
+    // dependency; switching sessions re-polls immediately either way.
     const cwd = activeSession.worktree?.path;
     const run = () => {
       void loadGitState(cwd).then((state) => {
@@ -496,28 +526,36 @@ export default function App() {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [pending, activeId, messages, activeSession.worktree?.path]);
+  }, [pending, activeId, activeSession.worktree?.path, activeSession.updatedAt]);
 
+  // Bind once and read the latest handlers through a ref: re-registering the
+  // listener on every state change was pure churn.
+  const keyboardRef = useRef({ newSession, setCollapsed, setHandoff });
+  keyboardRef.current = { newSession, setCollapsed, setHandoff };
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!event.metaKey) return;
       const key = event.key.toLowerCase();
       if (key === "n") {
         event.preventDefault();
-        newSession();
+        keyboardRef.current.newSession();
       }
       if (key === "b") {
         event.preventDefault();
-        setCollapsed((value) => !value);
+        keyboardRef.current.setCollapsed((value) => !value);
+      }
+      if (key === "k") {
+        event.preventDefault();
+        window.dispatchEvent(new Event("agentdeck:focus-search"));
       }
       if (key === "h" && event.shiftKey) {
         event.preventDefault();
-        setHandoff({ open: true, mode: "import" });
+        keyboardRef.current.setHandoff({ open: true, mode: "import" });
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  });
+  }, []);
 
   return (
     <div className="app-canvas">
@@ -620,7 +658,7 @@ export default function App() {
             agentId={agentId}
             model={model}
             busy={busy}
-            branch={git?.branch ?? null}
+            branch={git?.branch ?? env?.branch ?? null}
             changedFiles={git?.count ?? null}
             contextChars={activeMessages.reduce((sum, message) => sum + messageText(message).length, 0)}
             contextBudget={14000}
