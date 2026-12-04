@@ -57,6 +57,21 @@ jobs:
           bun-version: latest
 
       - run: npm ci
+
+      # tauri-action creates the release once per matrix job; it only writes the
+      # body when it creates one, so every job can pass the same notes safely.
+      - name: Read the release notes
+        id: notes
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const body = fs
+              .readFileSync("RELEASE_NOTES.md", "utf8")
+              .replace(/\{\{\s*tag\s*\}\}/g, context.ref.replace(/^refs\/tags\//, ""))
+              .trim();
+            core.setOutput("body", body);
+
       - name: Compile the sidecar for ${{ matrix.target }}
         run: bash scripts/build-sidecar.sh
         env:
@@ -69,18 +84,13 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "AgentDeck ${{ github.ref_name }}"
-          releaseBody: |
-            Cross-platform builds, all **unsigned / unnotarized**:
-
-            - **macOS** (arm64 + x64): `.dmg`. First launch needs right-click → Open,
-              or `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`.
-            - **Windows** (x64): `.exe` (NSIS). SmartScreen will warn; More info → Run anyway.
-            - **Linux** (x64): `.deb` and `.AppImage`.
-
-            Signing macOS builds needs an Apple Developer ID; Windows signing needs a
-            code-signing certificate. Until then these are developer builds.
+          # The notes live in RELEASE_NOTES.md so they can be edited (and linted)
+          # like any other file instead of sitting inside this workflow.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
-          prerelease: true
+          # A tag with a suffix (v0.2.2-rc1, v0.3.0-beta.2) is a pre-release;
+          # a plain v1.2.3 is a normal release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           args: --target ${{ matrix.target }}
 
       - name: Keep the bundles as workflow artifacts
