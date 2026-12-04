@@ -147,7 +147,7 @@ agentdeck/
 `.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (cross-compiled from an arm64 runner so it does not wait hours for the last Intel image), Windows x64 (NSIS) and Linux x64 (deb + AppImage) — attaching each bundle to the GitHub release. All of them are **unsigned**: macOS needs an Apple Developer ID for Gatekeeper, Windows needs a code-signing certificate for SmartScreen. Until then, right-click → Open (or `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`) on macOS, "More info → Run anyway" on Windows.
 
 ```bash
-git tag v0.2.0 && git push origin v0.2.0     # triggers the release job for all four targets
+git tag v0.2.1 && git push origin v0.2.1     # triggers the release job for all four targets
 ```
 
 ## Cross-platform notes

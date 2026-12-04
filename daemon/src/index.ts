@@ -7,7 +7,7 @@ import { AcpClient } from "./acp";
 import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
 
 /** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 
 type SocketData = {
   authed: boolean;
