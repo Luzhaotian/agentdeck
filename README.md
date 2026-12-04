@@ -3,6 +3,8 @@
 [![CI](https://github.com/Luzhaotian/agentdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/Luzhaotian/agentdeck/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4bd6a8.svg)](LICENSE)
 
+**English** · [简体中文](README.zh-CN.md)
+
 A command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands. Runs on **macOS, Windows and Linux**.
 
 > Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, the `变更` tab reads the real working tree from git, and any session can run in its own git worktree on an `agentdeck/run-*` branch. Approval requests from ACP agents become a card you answer mid-turn, the ACP adapters for Qoder and OpenCode are in, and the CLI backends still run behind a single 自动批准 switch.
