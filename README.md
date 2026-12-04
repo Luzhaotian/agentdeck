@@ -146,7 +146,15 @@ agentdeck/
 2. **sidecar** —— 矩阵覆盖 `ubuntu-latest`、`macos-latest`、`windows-latest`：用 Bun 为本机编译 `daemon/src/index.ts`，启动它，断言 `/health` 有应答、带 bearer token 时 `/agents` 返回探测列表、不带 token 时返回 **401**。然后对 mock agent 跑两项协议检查：`bun scripts/acp-selfcheck.ts`（ACP 客户端的允许/拒绝路径）和 `bun scripts/approval-probe.ts`（审批总线，包括两个会话同时挂起，以及回执按 session 而不是过期 id 路由）。启动与检查刻意放在同一个步骤里：sidecar 在父进程消失后就会退出，所以它活不到下一个步骤。mock 通过 `AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp` 接入。
 3. **rust** —— 在 `src-tauri` 上跑 `cargo check --all-targets`，矩阵覆盖 macOS、Windows 和 Ubuntu 22.04（预装了 Qt/WebKitGTK 开发包），并先构建 Tauri 将要打包的 sidecar。
 
-`.github/workflows/release.yml` 在推送 `v*` 标签时运行，构建四个目标 —— macOS arm64、macOS x64（在 arm64 runner 上交叉编译，免得为了最后一个 Intel 镜像排上几个小时）、Windows x64（NSIS + MSI）和 Linux x64（deb + AppImage + rpm）—— 并把各自的安装包附加到 GitHub Release。它们全部**未签名**：macOS 需要 Apple Developer ID 才能过 Gatekeeper，Windows 需要代码签名证书才能过 SmartScreen。在此之前，macOS 请右键 → 打开（或执行 `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`），Windows 请点「更多信息 → 仍要运行」。
+`.github/workflows/release.yml` 在推送 `v*` 标签时运行，构建四个目标 —— macOS arm64、macOS x64（在 arm64 runner 上交叉编译，免得为了最后一个 Intel 镜像排上几个小时）、Windows x64（NSIS + MSI）和 Linux x64（deb + AppImage + rpm）—— 并把各自的安装包附加到 GitHub Release。它们全部**未签名**：macOS 需要 Apple Developer ID 才能过 Gatekeeper，Windows 需要代码签名证书才能过 SmartScreen。
+
+macOS 首次打开的正确姿势（新版系统的拦截弹窗里**只有「完成」和「移到废纸篓」**，没有「打开」）：
+
+1. 在「系统设置 → 隐私与安全性」里点「仍要打开」，macOS 15+ 还要求在该页面输入密码确认；
+2. 若仍被拦，执行 `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`；
+3. 实在不行绕开 LaunchServices：`open -a /Applications/AgentDeck.app`。
+
+另外 **Apple Silicon 必须下载 `aarch64.dmg`**：`x64.dmg` 里是纯 `x86_64` 二进制，依赖 Rosetta 2，没装 Rosetta 时进程会静默退出、不显示窗口。Windows 则点「更多信息 → 仍要运行」。
 
 - **发布说明放在 `RELEASE_NOTES.md`。** workflow 通过 `actions/github-script` 渲染它（只替换 `{{tag}}` 占位符），再把结果交给 `tauri-action`，这样发布说明就能像普通文件一样编辑。
 - **预发布由标签决定**：标签里带连字符（`v0.2.2-rc1`、`v0.3.0-beta.2`）会被标记为 *Pre-release*；纯 `v1.2.3` 则是正式发布。要把一个构建转正，不需要改 workflow。

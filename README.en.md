@@ -146,7 +146,15 @@ agentdeck/
 2. **sidecar** — a matrix over `ubuntu-latest`, `macos-latest` and `windows-latest`: compile `daemon/src/index.ts` with Bun for the host, boot it, assert `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one. Then two protocol checks against the mock agent: `bun scripts/acp-selfcheck.ts` (the ACP client's allow/refuse paths) and `bun scripts/approval-probe.ts` (the approval bus, including two turns parked at once and a reply routed by session rather than by a stale id). Boot-and-check lives in a single step on purpose: the sidecar exits as soon as its parent goes away, so it cannot survive into a later step. The mock is wired in with `AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`.
 3. **rust** — `cargo check --all-targets` on `src-tauri`, matrix over macOS, Windows and Ubuntu 22.04 (with the Qt/WebKitGTK dev packages installed), after building the sidecar Tauri will bundle.
 
-`.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (cross-compiled from an arm64 runner so it does not wait hours for the last Intel image), Windows x64 (NSIS + MSI) and Linux x64 (deb + AppImage + rpm) — attaching each bundle to the GitHub release. All of them are **unsigned**: macOS needs an Apple Developer ID for Gatekeeper, Windows needs a code-signing certificate for SmartScreen. Until then, right-click → Open (or `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`) on macOS, "More info → Run anyway" on Windows.
+`.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (cross-compiled from an arm64 runner so it does not wait hours for the last Intel image), Windows x64 (NSIS + MSI) and Linux x64 (deb + AppImage + rpm) — attaching each bundle to the GitHub release. All of them are **unsigned**: macOS needs an Apple Developer ID for Gatekeeper, Windows needs a code-signing certificate for SmartScreen.
+
+On current macOS the Gatekeeper dialog only offers **Done** and **Move to Trash** — there is no Open button. To run an unsigned build:
+
+1. Click **Open Anyway** in System Settings → Privacy & Security (macOS 15+ then asks for your password on that page; clicking again on the dialog does not help);
+2. If it is still blocked, run `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`;
+3. As a last resort, bypass LaunchServices with `open -a /Applications/AgentDeck.app`.
+
+On Apple Silicon, download the **`aarch64.dmg`**: the `x64.dmg` contains a thin `x86_64` binary that needs Rosetta 2, and without Rosetta the process exits silently with no window. On Windows, "More info → Run anyway".
 
 - **Release notes live in `RELEASE_NOTES.md`.** The workflow renders it through `actions/github-script` (only the `{{tag}}` placeholder is substituted) and passes the result to `tauri-action`, so the notes can be edited like any other file.
 - **Pre-release is derived from the tag**: a tag containing a hyphen (`v0.2.2-rc1`, `v0.3.0-beta.2`) is marked *Pre-release*; a plain `v1.2.3` is a normal release. Nothing to change in the workflow to promote a build.

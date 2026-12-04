@@ -20,14 +20,29 @@
 | Windows (x64) | `AgentDeck_*_x64-setup.exe`（安装包）或 `.msi`（企业部署） |
 | Linux (x64) | `AgentDeck_*_amd64.deb`、`AppImage`，以及 `rpm` |
 
-### 未签名
+### 未签名：macOS 首次打开
 
-所有产物都**未签名、未公证**：
+所有产物都**未签名、未公证**，所以 macOS 会弹「Apple 无法验证」，而且新版 macOS 的弹窗里**只有「完成」和「移到废纸篓」，没有「打开」**。这不是安装失败，需要手动放行：
 
-- **macOS**：首次打开会被 Gatekeeper 拦下，右键 → 打开，或执行
-  `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`。正式分发需要 Apple Developer ID。
+1. **先在「系统设置 → 隐私与安全性」里点「仍要打开」**。macOS 15+ 还要求到这个页面输入密码确认——在弹窗上再点一次没用，必须走这个入口。
+2. 如果第 1 步之后仍被拦（会看到一个更简短的确认框），再执行：
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/AgentDeck.app
+   ```
+
+3. 仍然不行时，直接绕过 LaunchServices 启动一次：
+
+   ```bash
+   open -a /Applications/AgentDeck.app
+   ```
+
+> ⚠️ **下载对应的架构**：Apple Silicon 机器要装 `aarch64.dmg`。`x64.dmg` 里的二进制是纯 `x86_64`，在 Apple Silicon 上要靠 Rosetta 2 运行，系统设置里没装 Rosetta 时会**静默退出**（进程在、但不出窗口，也没有任何报错）。
+
 - **Windows**：SmartScreen 会警告，点「更多信息 → 仍要运行」。正式分发需要代码签名证书。
 - **Linux**：`appimage` 需要先 `chmod +x`。
+
+要让用户双击就能打开，需要 Apple Developer ID（$99/年）+ 公证，或者用 Homebrew cask 分发（cask 可以声明 quarantine 处理方式）。
 
 ### 已知限制
 
