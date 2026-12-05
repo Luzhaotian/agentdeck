@@ -4,8 +4,13 @@
 
 ### 本期变更
 
-- **设置面板（新）**：侧栏左下角齿轮打开设置，可添加任意 **API Key 供应商** —— 支持 OpenAI 兼容（DeepSeek / Moonshot / 智谱 GLM / 通义千问 / SiliconFlow / OpenRouter / Ollama / vLLM …）与 Anthropic Messages 两种协议，内置一键预设，也能填**自定义 Base URL 与自定义模型 id**；点「拉取模型」可在线列出该账号可用的模型。Key 存在本机 `agentdeck.db` 的独立 `settings` 表，不随会话快照导出；API 回合为纯对话，不走本机文件、也不出审批卡片。
+- **设置面板（0.2.1 的代码，这次才真正装进安装包）**：侧栏左下角齿轮打开设置，可添加任意 **API Key 供应商** —— 支持 OpenAI 兼容（DeepSeek / Moonshot / 智谱 GLM / 通义千问 / SiliconFlow / OpenRouter / Ollama / vLLM …）与 Anthropic Messages 两种协议，内置一键预设，也能填**自定义 Base URL 与自定义模型 id**；点「拉取模型」可在线列出该账号可用的模型。API 回合为纯对话，不走本机文件、也不出审批卡片。
+- **API Key 改存系统钥匙串（macOS）**：`agentdeck.db` 的 `settings` 行只剩 `"apiKey": ""` 与 `"hasKey": true`，凭据放进登录钥匙串（service `AgentDeck`）。删掉供应商时条目一并清除；Linux / Windows 仍存在 `settings` 表，README 已注明。
+- **单实例**：第二次启动只会把已有窗口提到前面。此前两个实例会各起一个 sidecar、共用同一个数据库，700ms 防抖的快照互相覆盖，表现为会话丢失。
+- **一个数据库一个守护进程**：agentd 用 `agentdeck.db.lock`（pid 文件）抢占数据库，发现持有者还活着就退出，持有者已死则接管；退出时清锁，崩溃留下的锁不会挡住下次启动。
+- **断连不再永久卡死**：`daemon_info` 失败不再被缓存，连不上时每 2.5 秒重试，主区给出「agentd 还没连上」和「重试连接」按钮，sidecar 起来后历史自动补载。旧版本在这种情况下会永远停在「0 个执行器」。
 - **修复**：侧栏设置按钮此前点击无反应，现在会打开设置面板（折叠模式下也有入口）。
+- 工程侧：删掉与自己无关的 `pnpm-lock.yaml`（CI 用的是 `npm ci`），版本号在四处保持一致（0.2.2）。
 - **会话管理**：会话带真实时间戳，侧栏按 今天 / 昨天 / 更早 分组；首条消息自动成为会话标题。
 - **审批更可靠**：审批回执按会话 id 路由，两个会话可以同时挂起审批而互不串台；轮次结束或失败时自动清理过期卡片。
 - **交接摘要修正在源会话读取**，当前请求不再重复发送两遍。

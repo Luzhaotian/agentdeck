@@ -133,6 +133,17 @@ fn daemon_info(state: tauri::State<DaemonState>) -> Option<DaemonInfo> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be the first plugin: it owns the socket the second launch talks
+        // to, and registering it later lets that launch start a daemon of its
+        // own — two daemons writing the same snapshot file overwrite each
+        // other's sessions.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {

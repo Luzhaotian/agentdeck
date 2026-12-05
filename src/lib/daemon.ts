@@ -60,6 +60,13 @@ export type ProviderConfig = {
   defaultModel: string;
   color?: string;
   headers?: Record<string, string>;
+  /**
+   * True when the key lives in the OS keychain: the persisted JSON drops
+   * apiKey, so without this flag the UI could not tell "configured" from
+   * "empty". loadSettings fills apiKey back in on macOS, but the flag keeps
+   * the state honest on every platform.
+   */
+  hasKey?: boolean;
 };
 
 /** What detection reports about a provider — never the key itself. */
@@ -145,11 +152,38 @@ export type AgentDetection = {
 
 let infoPromise: Promise<DaemonInfo | null> | null = null;
 
+/**
+ * Port and token of the running sidecar.
+ *
+ * A miss is never cached. During a cold launch the sidecar needs a moment, and
+ * a window left over from a killed daemon answers null forever — caching that
+ * turned a transient miss into a permanently dead UI ("0 个执行器 / agentd 未
+ * 连接") that only a relaunch could fix.
+ */
 export function getDaemonInfo() {
   if (!infoPromise) {
-    infoPromise = invoke<DaemonInfo | null>("daemon_info").catch(() => null);
+    infoPromise = invoke<DaemonInfo | null>("daemon_info")
+      .catch(() => null)
+      .then((info) => {
+        if (!info || !info.port || !info.token) {
+          infoPromise = null;
+          return null;
+        }
+        return info;
+      });
   }
   return infoPromise;
+}
+
+/** Poll for a live sidecar; used by the cold-start retry loop. */
+export async function waitForDaemon(timeoutMs = 20000): Promise<DaemonInfo | null> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const info = await getDaemonInfo();
+    if (info) return info;
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+  }
 }
 
 function waitOpen(socket: WebSocket, timeoutMs = 5000) {

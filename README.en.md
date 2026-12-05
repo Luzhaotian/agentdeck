@@ -175,10 +175,10 @@ No browser needed, and the quarantine flag is cleared in the same step:
 ```bash
 # Apple Silicon
 curl -fsSL -o /tmp/AgentDeck.dmg \
-  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_aarch64.dmg
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.2/AgentDeck_0.2.2_aarch64.dmg
 # Intel
 # curl -fsSL -o /tmp/AgentDeck.dmg \
-#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_x64.dmg
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.2/AgentDeck_0.2.2_x64.dmg
 
 hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
 cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
@@ -192,15 +192,15 @@ Or install straight from the `.app.tar.gz` (smaller download, you create the dir
 ```bash
 arch=aarch64   # x64 on Intel
 curl -fsSL -o /tmp/AgentDeck.tar.gz \
-  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_${arch}.app.tar.gz"
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.2/AgentDeck_${arch}.app.tar.gz"
 mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
 xattr -dr com.apple.quarantine /Applications/AgentDeck.app
 open -a /Applications/AgentDeck.app
 ```
 
-Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.1_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`, or `sudo dpkg -i` the `.deb`. Windows (PowerShell): `Invoke-WebRequest -Uri <release>/AgentDeck_0.2.1_x64-setup.exe -OutFile AgentDeck-setup.exe`, then run it.
+Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.2_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`, or `sudo dpkg -i` the `.deb`. Windows (PowerShell): `Invoke-WebRequest -Uri <release>/AgentDeck_0.2.2_x64-setup.exe -OutFile AgentDeck-setup.exe`, then run it.
 
-> The `v0.2.1` above must match the tag you want; resolve the current one with `curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`. The `xattr` step is still required: an unsigned build fails Gatekeeper even when fetched with curl.
+> The `v0.2.2` above must match the tag you want; resolve the current one with `curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`. The `xattr` step is still required: an unsigned build fails Gatekeeper even when fetched with curl.
 
 ### Homebrew
 
@@ -211,7 +211,7 @@ Not in official `homebrew/cask` yet (see “Publishing a Homebrew cask” below)
 curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
 
 # or pin a release
-curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.1 bash
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.2 bash
 ```
 
 It picks `aarch64.dmg` / `x64.dmg` from the CPU and uses `sudo` only if `/Applications` is not writable.
@@ -220,7 +220,7 @@ It picks `aarch64.dmg` / `x64.dmg` from the CPU and uses `sudo` only if `/Applic
 - **Pre-release is derived from the tag**: a tag containing a hyphen (`v0.2.2-rc1`, `v0.3.0-beta.2`) is marked *Pre-release*; a plain `v1.2.3` is a normal release. Nothing to change in the workflow to promote a build.
 
 ```bash
-git tag v0.2.1 && git push origin v0.2.1     # triggers the release job for all four targets
+git tag v0.2.2 && git push origin v0.2.2     # triggers the release job for all four targets
 ```
 
 ## Publishing a Homebrew cask
@@ -255,9 +255,9 @@ brew install --cask agentdeck
 
 ```ruby
 cask "agentdeck" do
-  version "0.2.1"
-  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.1_aarch64.dmg
-         intel: "…"   # shasum -a 256 AgentDeck_0.2.1_x64.dmg
+  version "0.2.2"
+  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.2_aarch64.dmg
+         intel: "…"   # shasum -a 256 AgentDeck_0.2.2_x64.dmg
 
   url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch == :arm ? "aarch64" : "x64"}.dmg"
   name "AgentDeck"

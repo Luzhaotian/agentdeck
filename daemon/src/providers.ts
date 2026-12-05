@@ -26,6 +26,11 @@ export type ProviderConfig = {
   color?: string;
   /** Extra headers some gateways require (HTTP-Referer, X-Title, ...). */
   headers?: Record<string, string>;
+  /**
+   * Set when the key lives in the keychain instead of this blob; the key is
+   * then absent from the persisted JSON on purpose.
+   */
+  hasKey?: boolean;
 };
 
 export type Settings = { providers: ProviderConfig[] };
@@ -58,6 +63,7 @@ export function normalizeSettings(raw: unknown): Settings {
       models: models.length ? models : ["default"],
       defaultModel: String(p.defaultModel ?? models[0] ?? "default").trim() || "default",
       color: /^#[0-9a-f]{6}$/i.test(String(p.color ?? "")) ? String(p.color) : undefined,
+      hasKey: p.hasKey === true,
       headers:
         p.headers && typeof p.headers === "object"
           ? Object.fromEntries(

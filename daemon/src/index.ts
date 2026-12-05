@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { AcpClient } from "./acp";
 import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
+import { secretDelete, secretGet, secretSet } from "./secrets";
 import {
   emptySettings,
   listModels,
@@ -15,7 +16,7 @@ import {
 } from "./providers";
 
 /** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 
 type SocketData = {
   authed: boolean;
@@ -221,6 +222,69 @@ function appDataDir() {
 
 const dbPath = process.env.AGENTD_DB ?? join(appDataDir(), "agentdeck.db");
 
+/**
+ * One daemon per database.
+ *
+ * Two daemons would each keep their own picture of the snapshot and the last
+ * writer would silently win, which looks like lost sessions. The window only
+ * ever talks to the daemon its own app started, so a second one is a leftover:
+ * exit and leave the database to the live owner. The lock is a pid file, so a
+ * crashed daemon is detected instead of blocking the next launch.
+ */
+const lockPath = `${dbPath}.lock`;
+
+function claimDatabase(): boolean {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      writeFileSync(lockPath, String(process.pid), { flag: "wx" });
+      return true;
+    } catch {
+      try {
+        const owner = Number(readFileSync(lockPath, "utf8").trim());
+        let alive = false;
+        if (owner > 1) {
+          try {
+            process.kill(owner, 0);
+            alive = true;
+          } catch {
+            alive = false;
+          }
+        }
+        if (!alive) {
+          rmSync(lockPath, { force: true });
+          continue;
+        }
+        // A dev rebuild replaces the window before its daemon notices: give
+        // that daemon its 1.5s watchdog window to exit on its own.
+        Bun.sleepSync(500);
+      } catch {
+        /* the lock vanished between open and read; retry */
+      }
+    }
+  }
+  return false;
+}
+
+if (!claimDatabase()) {
+  console.error("agentd: another daemon already owns", dbPath);
+  process.exit(0);
+}
+
+/** Drop the lock on the way out, so a clean exit never looks like a crash. */
+function releaseDatabase() {
+  try {
+    if (readFileSync(lockPath, "utf8").trim() === String(process.pid)) {
+      rmSync(lockPath, { force: true });
+    }
+  } catch {
+    /* already gone */
+  }
+}
+
+process.on("exit", releaseDatabase);
+process.on("SIGTERM", () => process.exit(0));
+process.on("SIGINT", () => process.exit(0));
+
 let db: Database | null = null;
 try {
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -236,7 +300,8 @@ try {
 // rebuildable UI cache that the window rewrites every 700 ms, and a provider
 // key is a credential the user typed once. A separate row keeps keys out of
 // anything that later exports sessions.
-function loadSettings(): Settings {
+/** Reads the persisted blob without the keys the keychain owns. */
+function readSettingsRow(): Settings {
   if (!db) return emptySettings();
   try {
     db.run(
@@ -251,18 +316,52 @@ function loadSettings(): Settings {
   }
 }
 
+/** Fills keys back from the keychain so callers always see a complete provider. */
+function withSecrets(settings: Settings): Settings {
+  for (const provider of settings.providers) {
+    if (!provider.apiKey) {
+      const stored = secretGet(provider.id);
+      if (stored) {
+        provider.apiKey = stored;
+        provider.hasKey = true;
+      }
+    }
+  }
+  return settings;
+}
+
+function loadSettings(): Settings {
+  return withSecrets(readSettingsRow());
+}
+
 function saveSettings(raw: unknown): Settings {
   const settings = normalizeSettings(raw);
+  // Providers the user removed this round: their keychain items go with them.
+  const stale = new Set(readSettingsRow().providers.map((provider) => provider.id));
+
+  for (const provider of settings.providers) {
+    stale.delete(provider.id);
+    if (provider.apiKey) {
+      // Move the key out of the blob; if the keychain refuses, keep it inline
+      // so the provider still works and the blob stays honest about it.
+      if (secretSet(provider.id, provider.apiKey)) {
+        provider.apiKey = "";
+        provider.hasKey = true;
+      }
+    } else if (secretGet(provider.id)) {
+      provider.hasKey = true;
+    }
+  }
+  for (const gone of stale) secretDelete(gone);
+
   if (db) {
-    db.run(
-      "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT NOT NULL)",
-    );
     db.run(
       "INSERT INTO settings (id, json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
       [JSON.stringify(settings), new Date().toISOString()],
     );
   }
-  return settings;
+  // The window edits keys, so it gets them back; only the row omits them.
+  return withSecrets(settings);
 }
 
 /** Resolves the provider a prompt names, preferring the inline copy (the
@@ -272,7 +371,13 @@ function resolveProvider(agent: string, inline: unknown): ProviderConfig | null 
   if (!id) return null;
   if (inline) {
     const parsed = normalizeSettings({ providers: [inline] }).providers[0];
-    if (parsed && parsed.id === id) return parsed;
+    if (parsed && parsed.id === id) {
+      // The window only holds the key it typed this session; after a restart
+      // it sends the provider without one, so fall back to the keychain.
+      if (!parsed.apiKey) parsed.apiKey = secretGet(id) ?? "";
+      if (parsed.apiKey) parsed.hasKey = true;
+      return parsed;
+    }
   }
   return loadSettings().providers.find((item) => item.id === id) ?? null;
 }

@@ -242,17 +242,21 @@ export function SettingsDialog({
           </p>
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2">
             {draft.map((provider) => (
-              <button
+              <div
                 key={provider.id}
-                type="button"
-                onClick={() => setActiveId(provider.id)}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-[9px] px-2 py-2 text-left transition",
-                  provider.id === activeId
-                    ? "bg-white/[0.09] text-white/90"
-                    : "text-white/55 hover:bg-white/[0.05]",
+                  "flex w-full items-center gap-1 rounded-[9px] transition",
+                  provider.id === activeId ? "bg-white/[0.09]" : "hover:bg-white/[0.05]",
                 )}
               >
+                <button
+                  type="button"
+                  onClick={() => setActiveId(provider.id)}
+                  className={cn(
+                    "flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left transition",
+                    provider.id === activeId ? "text-white/90" : "text-white/55",
+                  )}
+                >
                 <AgentBadge
                   agentId={`provider:${provider.id}`}
                   catalog={[
@@ -273,28 +277,23 @@ export function SettingsDialog({
                   <span className="block truncate text-[11px] font-medium">{provider.name || "未命名"}</span>
                   <span className="block truncate text-[8.5px] text-white/25">
                     {provider.protocol === "anthropic" ? "Anthropic 协议" : "OpenAI 兼容"}
-                    {provider.apiKey ? " · 已有 Key" : " · 无 Key"}
+                    {provider.apiKey || provider.hasKey ? " · 已有 Key" : " · 无 Key"}
                   </span>
                 </span>
-                <span
-                  role="button"
-                  tabIndex={0}
+                </button>
+                {/* A real button, not a span nested in the row button: WebKit
+                    does not hit-test interactive children inside a <button>,
+                    so the old markup made 删除 silently unclickable. */}
+                <button
+                  type="button"
                   title="删除"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    remove(provider.id);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.stopPropagation();
-                      remove(provider.id);
-                    }
-                  }}
-                  className="rounded p-0.5 text-white/20 transition hover:bg-white/10 hover:text-[#f2a0a0]"
+                  aria-label={`删除 ${provider.name || "供应商"}`}
+                  onClick={() => remove(provider.id)}
+                  className="mr-1 shrink-0 rounded p-1 text-white/20 transition hover:bg-white/10 hover:text-[#f2a0a0]"
                 >
                   <Trash2 size={11} />
-                </span>
-              </button>
+                </button>
+              </div>
             ))}
             {draft.length === 0 && (
               <div className="rounded-[9px] border border-white/[0.06] px-2.5 py-3 text-[9.5px] leading-relaxed text-white/25">
@@ -336,8 +335,9 @@ export function SettingsDialog({
             <div className="min-w-0 flex-1">
               <div className="text-[13.5px] font-semibold text-white/90">设置</div>
               <p className="mt-0.5 text-[10.5px] leading-relaxed text-white/35">
-                Key 保存在本机 SQLite（<span className="font-mono text-white/45">agentdeck.db</span>
-                的 settings 表），不会随会话快照导出。只监听 127.0.0.1 的 agentd 负责转发请求。
+                Key 存进系统钥匙串（macOS 是登录钥匙串，service <span className="font-mono text-white/45">AgentDeck</span>），
+                其他平台退回 <span className="font-mono text-white/45">agentdeck.db</span> 的 settings 表；两者都不会随会话快照导出。
+                只监听 127.0.0.1 的 agentd 负责转发请求。
               </p>
             </div>
             <button

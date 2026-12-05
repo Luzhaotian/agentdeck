@@ -12,6 +12,7 @@ import { agentCatalog, agents } from "./data";
 import { buildPrompt, isQuotaError, messageText } from "./lib/context";
 import {
   createWorktree,
+  getDaemonInfo,
   loadAgents,
   loadAppState,
   loadGitState,
@@ -22,6 +23,7 @@ import {
   replyPermission,
   saveAppState,
   saveSettings,
+  waitForDaemon,
 } from "./lib/daemon";
 import type {
   DetectedAgent,
@@ -105,6 +107,10 @@ export default function App() {
   const [quota, setQuota] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(!isTauri);
+  // True while the sidecar cannot be reached; the UI then offers a retry
+  // instead of sitting on "0 个执行器" with no way out.
+  const [daemonDown, setDaemonDown] = useState(false);
+  const [daemonBusy, setDaemonBusy] = useState(false);
   const [git, setGit] = useState<{ branch: string; count: number } | null>(null);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
   // Opt-in per app run: a fresh launch is always back to "edits only", because
@@ -116,6 +122,7 @@ export default function App() {
 
   const cancelRef = useRef<Map<string, () => void>>(new Map());
   const savedRef = useRef<string>("");
+  const hydratedRef = useRef(hydrated);
 
   // CLIs + configured API providers, so the sidebar, picker and badges all
   // resolve `provider:<id>` exactly like a built-in executor.
@@ -129,21 +136,36 @@ export default function App() {
   const busy = pending[activeId] ?? false;
   const quotaBlocked = quota[activeId] ?? false;
 
-  const refreshDetection = useCallback(() => {
-    if (!isTauri) return;
-    void loadAgents().then((result) => {
-      if (!result) return;
-      const map: Record<string, DetectedAgent> = {};
-      for (const agent of result.agents) map[agent.id] = agent;
-      setDetection(map);
-      if (result.env) setEnv(result.env);
-    });
+  const refreshDetection = useCallback(async () => {
+    if (!isTauri) return false;
+    const result = await loadAgents();
+    if (!result) {
+      setDaemonDown(true);
+      return false;
+    }
+    const map: Record<string, DetectedAgent> = {};
+    for (const agent of result.agents) map[agent.id] = agent;
+    setDetection(map);
+    if (result.env) setEnv(result.env);
+    setDaemonDown(false);
+    return true;
   }, []);
 
   useEffect(() => {
-    refreshDetection();
-    const timer = window.setInterval(refreshDetection, 60000);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let timer = 0;
+    const tick = async () => {
+      const ok = await refreshDetection();
+      if (cancelled) return;
+      // A miss means the sidecar is not up yet (cold start) or died: retry in
+      // seconds rather than the regular minute, so the window heals itself.
+      timer = window.setTimeout(tick, ok ? 60000 : 2500);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [refreshDetection]);
 
   /* ---------------------------------------------------------------- settings */
@@ -155,43 +177,68 @@ export default function App() {
   }, []);
 
   /* ---------------------------------------------------------------- hydrate */
+  const hydrate = useCallback(async () => {
+    // Distinguish "no sidecar yet" from "no history yet": only the former is
+    // worth retrying, and a fresh install must still unlock saving.
+    const info = await getDaemonInfo();
+    if (!info) return false;
+
+    const snapshot = await loadAppState();
+    if (snapshot) {
+      // Older builds shipped s1..s6 as demo sessions; they were never real CLI
+      // runs, so drop them (and their transcripts) on load.
+      const isDemo = (id: string) => /^s[1-6]$/.test(id);
+      const realSessions = snapshot.sessions.filter((item) => !isDemo(item.id));
+      const realMessages: Record<string, Message[]> = {};
+      for (const [key, value] of Object.entries(snapshot.messages)) {
+        if (!isDemo(key)) realMessages[key] = value;
+      }
+      // A turn cannot survive a restart: whatever was "running" in the saved
+      // snapshot lost its socket (and its child process) with the old window,
+      // so it is idle now. Without this the sidebar keeps a phantom LIVE dot
+      // and the composer refuses to send.
+      const revived = realSessions.map((item) =>
+        item.state === "running" ? { ...item, state: "idle" as const } : item,
+      );
+      setSessions(revived);
+      setMessages(realMessages);
+      const last = revived.find((item) => item.id === snapshot.activeId);
+      const first = last ?? revived[0];
+      if (first) {
+        setActiveId(first.id);
+        setAgentId(first.agent);
+        setModel(first.model);
+      }
+    }
+    hydratedRef.current = true;
+    setHydrated(true);
+    return true;
+  }, []);
+
   useEffect(() => {
     if (!isTauri) return;
-    let cancelled = false;
-    void loadAppState().then((snapshot) => {
-      if (cancelled) return;
-      if (snapshot) {
-        // Older builds shipped s1..s6 as demo sessions; they were never real
-        // CLI runs, so drop them (and their transcripts) on load.
-        const isDemo = (id: string) => /^s[1-6]$/.test(id);
-        const realSessions = snapshot.sessions.filter((item) => !isDemo(item.id));
-        const realMessages: Record<string, Message[]> = {};
-        for (const [key, value] of Object.entries(snapshot.messages)) {
-          if (!isDemo(key)) realMessages[key] = value;
-        }
-        // A turn cannot survive a restart: whatever was "running" in the saved
-        // snapshot lost its socket (and its child process) with the old window,
-        // so it is idle now. Without this the sidebar keeps a phantom LIVE dot
-        // and the composer refuses to send.
-        const revived = realSessions.map((item) =>
-          item.state === "running" ? { ...item, state: "idle" as const } : item,
-        );
-        setSessions(revived);
-        setMessages(realMessages);
-        const last = revived.find((item) => item.id === snapshot.activeId);
-        const first = last ?? revived[0];
-        if (first) {
-          setActiveId(first.id);
-          setAgentId(first.agent);
-          setModel(first.model);
-        }
-      }
-      setHydrated(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void hydrate();
+  }, [hydrate]);
+
+  // Cold starts: history is only readable once the sidecar answers, so retry
+  // until it does instead of showing an empty deck forever.
+  useEffect(() => {
+    if (!isTauri || hydrated) return;
+    const timer = window.setTimeout(() => void hydrate(), daemonDown ? 1500 : 4000);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, daemonDown, hydrate]);
+
+  const retryDaemon = useCallback(async () => {
+    setDaemonBusy(true);
+    try {
+      const info = await waitForDaemon(6000);
+      if (!info) setNotice("还是连不上 agentd：进程没起来，或者它刚崩了。");
+      await refreshDetection();
+      await hydrate();
+    } finally {
+      setDaemonBusy(false);
+    }
+  }, [refreshDetection, hydrate]);
 
   /* ------------------------------------------------------------------- save */
   useEffect(() => {
@@ -708,12 +755,42 @@ export default function App() {
           )}
 
           {sessions.length === 0 && (
-            <div className="mx-7 mt-1 flex items-center gap-2.5 rounded-[11px] border border-[#7fd4c1]/18 bg-[#7fd4c1]/[0.06] px-3 py-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#7fd4c1]" />
-              <span className="text-[11px] leading-relaxed text-[#a8e6d8]/90">
-                本机检测到 {Object.values(detection ?? {}).filter((a) => a.found).length} 个执行器。
-                在左侧点执行器旁的 + 新建会话，直接发第一句话也行。
+            <div
+              className={
+                daemonDown
+                  ? "mx-7 mt-1 flex items-center gap-2.5 rounded-[11px] border border-[#e8c48a]/25 bg-[#e8c48a]/[0.07] px-3 py-2"
+                  : "mx-7 mt-1 flex items-center gap-2.5 rounded-[11px] border border-[#7fd4c1]/18 bg-[#7fd4c1]/[0.06] px-3 py-2"
+              }
+            >
+              <span
+                className={
+                  daemonBusy
+                    ? "h-1.5 w-1.5 animate-pulse rounded-full bg-[#e8c48a]"
+                    : daemonDown
+                      ? "h-1.5 w-1.5 rounded-full bg-[#e8c48a]"
+                      : "h-1.5 w-1.5 rounded-full bg-[#7fd4c1]"
+                }
+              />
+              <span
+                className={
+                  daemonDown
+                    ? "text-[11px] leading-relaxed text-[#f0d6a6]"
+                    : "text-[11px] leading-relaxed text-[#a8e6d8]/90"
+                }
+              >
+                {daemonDown
+                  ? "agentd 还没连上：本机执行器和历史记录暂时读不到。它会自动重试，也可以手动重试。"
+                  : `本机检测到 ${Object.values(detection ?? {}).filter((a) => a.found).length} 个执行器。在左侧点执行器旁的 + 新建会话，直接发第一句话也行。`}
               </span>
+              {daemonDown && (
+                <button
+                  type="button"
+                  onClick={() => void retryDaemon()}
+                  className="ml-auto shrink-0 rounded-[7px] bg-[#e8c48a] px-2.5 py-1 text-[10.5px] font-medium text-[#2a2113] transition hover:bg-[#f2d29c]"
+                >
+                  重试连接
+                </button>
+              )}
             </div>
           )}
 

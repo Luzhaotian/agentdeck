@@ -132,9 +132,18 @@ session/cancel        -> stop the turn
 
 - **两种协议覆盖所有厂商。** `OpenAI 兼容`（`POST <base>/chat/completions`）覆盖 DeepSeek、Moonshot、智谱 GLM、通义千问、SiliconFlow、OpenRouter、vLLM、Ollama、LM Studio 等；`Anthropic Messages`（`POST <base>/v1/messages`）覆盖 Anthropic 及其兼容网关。内置一键预设只是快捷方式，**任何**符合这两种协议的地址都能填「自定义」。
 - **自定义模型。** 可以手动填任意模型 id（包括厂商的私有部署名），也可以点「拉取模型」直接调用 `GET <base>/models`（Anthropic 协议为 `GET <base>/v1/models`）把线上模型列出来勾选。
-- **Key 存在哪。** `agentdeck.db` 里独立的 `settings` 表，与会话快照分开；会话快照是可由界面重建的缓存，Key 不该跟着它到处跑。`/agents` 只回报「有没有 Key」而不回报 Key 本身（不过同一个 `127.0.0.1` + token 下另有 `settings-get` 会返回完整配置，因为窗口要能编辑）。真正发请求的是 agentd，Key 不会进入渲染进程发起的 HTTP 请求。
+- **Key 存在哪。** macOS 上存进登录钥匙串（service `AgentDeck`、account `provider:<id>`），`agentdeck.db` 的 `settings` 行里只留 `"apiKey": ""` 和 `"hasKey": true`，所以那份同时装着所有会话记录的数据库即使被拷走也没有凭据。读写都走 `security` 命令行，钥匙串条目因此属于一个固定的程序，读回时不会弹「agentdeck 想要访问钥匙串」这种窗口里没法回答的框。Linux / Windows 上没有对应实现，Key 会退回存进 `settings` 表 —— 设置面板的说明和这里都写明。删掉一个供应商时，它的钥匙串条目也会一起删除。
+- **Key 不进渲染进程的请求。** `/agents` 只回报「有没有 Key」；真正发请求的是 agentd。`settings-get` 会把完整配置返回给设置窗口，因为那里需要能编辑。
 - **两种模式的能力差别。** API 模式只做对话：没有文件读写、没有命令执行、没有审批卡片。要改代码请切回 CLI 执行器。界面会明确提示这一点。
 - **取消与错误。** 停止按钮对 API 回合是 `AbortController.abort()`；HTTP 非 2xx 会把状态码和响应体前 300 字符显示在气泡里，流结束却没有任何文本会明确报错，而不是留一个空回答。
+
+## 一个窗口，一个 agentd
+
+三件事保证同一个数据库永远只有一个写者：
+
+- **单实例。** `tauri-plugin-single-instance` 注册在 builder 最前面（放晚了第二个进程会先起自己的 sidecar，两边 700ms 防抖的快照互相覆盖，表现就是「会话丢了」）。再次双击图标只会把已有窗口提到前面。
+- **一个数据库一个守护进程。** agentd 启动时用 `agentdeck.db.lock`（pid 文件）抢占数据库；发现持有者还活着，就等对方 1.5 秒的孤儿看门狗窗口再退出；持有者已死则直接接管。退出时清锁，所以崩溃留下的锁不会挡住下一次启动。实测：对同一个 `AGENTD_DB` 起第二个 sidecar，7 秒后以「another daemon already owns」退出，第一个照常服务。
+- **连不上会自己重试。** `daemon_info` 的失败**不缓存**（旧实现缓存了 null，于是一个拿不到 sidecar 的窗口会永远停在「0 个执行器 / agentd 未连接」，只能重启）。探测循环连不上时每 2.5 秒重试，主区会显示「agentd 还没连上」和「重试连接」按钮，历史记录在 sidecar 起来之后自动补载。
 
 ## 目录结构
 
@@ -173,10 +182,10 @@ macOS 首次打开的正确姿势（新版系统的拦截弹窗里**只有「完
 ```bash
 # Apple Silicon
 curl -fsSL -o /tmp/AgentDeck.dmg \
-  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_aarch64.dmg
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.2/AgentDeck_0.2.2_aarch64.dmg
 # Intel
 # curl -fsSL -o /tmp/AgentDeck.dmg \
-#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_0.2.1_x64.dmg
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.2/AgentDeck_0.2.2_x64.dmg
 
 hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
 cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
@@ -190,15 +199,15 @@ open -a /Applications/AgentDeck.app
 ```bash
 arch=aarch64   # Intel 用 x64
 curl -fsSL -o /tmp/AgentDeck.tar.gz \
-  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.1/AgentDeck_${arch}.app.tar.gz"
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.2/AgentDeck_${arch}.app.tar.gz"
 mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
 xattr -dr com.apple.quarantine /Applications/AgentDeck.app
 open -a /Applications/AgentDeck.app
 ```
 
-Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.1_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO <release>/AgentDeck_0.2.1_amd64.deb && sudo dpkg -i AgentDeck_0.2.1_amd64.deb`。Windows 用 PowerShell：`Invoke-WebRequest -Uri <release>/AgentDeck_0.2.1_x64-setup.exe -OutFile AgentDeck-setup.exe`，然后运行安装包。
+Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.2_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO <release>/AgentDeck_0.2.2_amd64.deb && sudo dpkg -i AgentDeck_0.2.2_amd64.deb`。Windows 用 PowerShell：`Invoke-WebRequest -Uri <release>/AgentDeck_0.2.2_x64-setup.exe -OutFile AgentDeck-setup.exe`，然后运行安装包。
 
-> 上面的版本号需要和实际 tag 一致；可以先把 `v0.2.1` 换成最新 tag（`curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`）。未签名版本即使走 curl 也过不了 Gatekeeper，所以第 2 步的 `xattr` 不能省。
+> 上面的版本号需要和实际 tag 一致；可以先把 `v0.2.2` 换成最新 tag（`curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`）。未签名版本即使走 curl 也过不了 Gatekeeper，所以第 2 步的 `xattr` 不能省。
 
 另外 **Apple Silicon 必须下载 `aarch64.dmg`**：`x64.dmg` 里是纯 `x86_64` 二进制，依赖 Rosetta 2，没装 Rosetta 时进程会静默退出、不显示窗口。Windows 则点「更多信息 → 仍要运行」。
 
@@ -211,7 +220,7 @@ Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.1_amd64
 curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
 
 # 或锁定版本
-curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.1 bash
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.2 bash
 ```
 
 脚本按 CPU 自动挑 `aarch64.dmg` / `x64.dmg`；`/Applications` 不可写时会用 `sudo`。
@@ -220,7 +229,7 @@ curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/i
 - **预发布由标签决定**：标签里带连字符（`v0.2.2-rc1`、`v0.3.0-beta.2`）会被标记为 *Pre-release*；纯 `v1.2.3` 则是正式发布。要把一个构建转正，不需要改 workflow。
 
 ```bash
-git tag v0.2.1 && git push origin v0.2.1     # 触发四个目标的发布任务
+git tag v0.2.2 && git push origin v0.2.2     # 触发四个目标的发布任务
 ```
 
 ## 上架 Homebrew cask
@@ -255,9 +264,9 @@ brew install --cask agentdeck
 
 ```ruby
 cask "agentdeck" do
-  version "0.2.1"
-  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.1_aarch64.dmg
-         intel: "…"   # shasum -a 256 AgentDeck_0.2.1_x64.dmg
+  version "0.2.2"
+  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.2_aarch64.dmg
+         intel: "…"   # shasum -a 256 AgentDeck_0.2.2_x64.dmg
 
   url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch == :arm ? "aarch64" : "x64"}.dmg"
   name "AgentDeck"
