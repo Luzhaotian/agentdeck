@@ -119,10 +119,7 @@ export function agentCatalog(providers: readonly ProviderLike[] = []): Agent[] {
 }
 
 /** Resolves an agent id (`claude`, `provider:abc`) against the full catalog. */
-export function findAgent(
-  id: string | undefined,
-  providers: readonly ProviderLike[] = [],
-): Agent {
+export function findAgent(id: string | undefined, providers: readonly ProviderLike[] = []): Agent {
   const catalog = agentCatalog(providers);
   return catalog.find((item) => item.id === id) ?? catalog[0];
 }

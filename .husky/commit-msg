@@ -1,0 +1,2 @@
+# 校验提交信息：<type>(<scope>): <中文描述>，规则见 commitlint.config.mjs。
+npx --no -- commitlint --edit "$1"

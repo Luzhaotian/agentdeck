@@ -79,8 +79,7 @@ export type Settings = { providers: ProviderConfig[] };
 export type ModelList = { id: string; models: string[]; error?: string };
 
 export type WorktreeResult =
-  | { ok: true; path: string; branch: string; repo: string }
-  | { ok: false; error: string };
+  { ok: true; path: string; branch: string; repo: string } | { ok: false; error: string };
 
 export type Snapshot = {
   sessions: Session[];
@@ -361,11 +360,7 @@ export async function saveSettings(settings: Settings): Promise<Settings | null>
 
 /** Asks a provider's own API which model ids it offers (no key is stored). */
 export async function loadProviderModels(provider: ProviderConfig): Promise<ModelList | null> {
-  return wsRequest<ModelList>(
-    { type: "provider-models", provider },
-    "provider-models",
-    20_000,
-  );
+  return wsRequest<ModelList>({ type: "provider-models", provider }, "provider-models", 20_000);
 }
 
 /** Reads the working tree state of the daemon's workspace from git. */

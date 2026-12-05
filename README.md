@@ -80,6 +80,46 @@ AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp npm run tauri dev
 npm run check          # tsc --noEmit + vite build + daemon 的类型检查
 npm run acp:selfcheck  # 真 ACP 客户端 vs scripts/mock-acp，验证 initialize/session/prompt/审批/取消
 ```
+## 提交约定
+
+提交信息用 Conventional Commits 的类型 + 中文描述，例如：
+
+```text
+feat(daemon): 会话切换后同步模型标签
+fix(ui): 停止按钮在流式输出中途失效
+docs: 补充 Windows 上的安装步骤
+```
+
+| type | 用在哪里 |
+| --- | --- |
+| `feat` | 新功能 |
+| `fix` | 修 bug |
+| `docs` | 只改文档 |
+| `style` | 格式化、空白，不改逻辑 |
+| `refactor` | 重构，不改外部行为 |
+| `perf` | 性能 |
+| `test` | 测试 |
+| `build` | 构建系统、依赖 |
+| `ci` | CI 配置 |
+| `chore` | 杂项（发版、脚手架） |
+| `revert` | 回滚 |
+
+规则写在 `commitlint.config.mjs` 里：type 必须是上表之一（小写），描述必须含中文（发版号 `chore(release): v0.2.3` 例外），以 `。` 结尾会被拒，标题最多 100 字。
+
+### 两个钩子
+
+- `pre-commit`：`lint-staged` 只对本次暂存的文件跑 `prettier --write`，格式化结果自动加进这次提交；TypeScript 类型检查和构建仍然靠 `npm run check`，不进钩子（太慢）。
+- `commit-msg`：`commitlint` 校验提交信息，不合格直接拒绝提交。
+
+钩子是 `husky` 装的，`npm install` 时由 `prepare` 脚本自动装好。想手动跑：
+
+```bash
+npm run format          # prettier --write .
+npm run format:check    # prettier --check .（CI 里跑的就是这个）
+echo 'feat: 一句话' | npx commitlint   # 单条试格式
+```
+
+CI 的 `Commit messages` 任务只检查这次 push / PR 引入的提交（`git log <base>..HEAD`），历史提交不受影响，也不会为了合规去改写历史。
 ## 技术栈
 
 - **外壳**：Tauri 2（Rust）—— macOS 原生 vibrancy（`NSVisualEffectMaterial::UnderWindowBackground`），Windows 用 Mica / Acrylic，Linux 回退到纯 CSS 玻璃拟态

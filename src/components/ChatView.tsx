@@ -65,7 +65,15 @@ export function ChatView({ messages, pending, agentId, onOpenHandoff, catalog }:
   );
 }
 
-function MessageRow({ message, agentId, catalog }: { message: Message; agentId: string; catalog?: Agent[] }) {
+function MessageRow({
+  message,
+  agentId,
+  catalog,
+}: {
+  message: Message;
+  agentId: string;
+  catalog?: Agent[];
+}) {
   if (message.role === "user") {
     return (
       <div className="message-in flex justify-end">
@@ -181,11 +189,7 @@ function StatusIcon({ status }: { status: ToolStatus }) {
   return <Check size={11} className="text-[#7fd4c1]" />;
 }
 
-function ToolCard({
-  block,
-}: {
-  block: Extract<Block, { kind: "tool" }>;
-}) {
+function ToolCard({ block }: { block: Extract<Block, { kind: "tool" }> }) {
   const [open, setOpen] = useState(block.status === "running");
   return (
     <div className="overflow-hidden rounded-[10px] border border-white/[0.07] bg-black/15">
@@ -276,7 +280,15 @@ function PendingRow({ agentId, catalog }: { agentId: string; catalog?: Agent[] }
   );
 }
 
-function EmptyState({ agentId, onOpenHandoff, catalog }: { agentId: string; onOpenHandoff: () => void; catalog?: Agent[] }) {
+function EmptyState({
+  agentId,
+  onOpenHandoff,
+  catalog,
+}: {
+  agentId: string;
+  onOpenHandoff: () => void;
+  catalog?: Agent[];
+}) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center pb-16 pt-24 text-center">
       <div className="relative mb-5">

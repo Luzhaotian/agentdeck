@@ -188,7 +188,11 @@ export function Composer({
                       : "bg-white/[0.07] text-white/25",
                 )}
               >
-                {busy ? <Square size={11} fill="currentColor" /> : <ArrowUp size={15} strokeWidth={2.4} />}
+                {busy ? (
+                  <Square size={11} fill="currentColor" />
+                ) : (
+                  <ArrowUp size={15} strokeWidth={2.4} />
+                )}
               </button>
             </div>
           </div>

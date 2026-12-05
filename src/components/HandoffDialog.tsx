@@ -51,7 +51,8 @@ export function HandoffDialog({
     if (!open) return;
     setSelected([]);
     const current = sessions.find((session) => session.id === currentId);
-    const fallback = catalog.find((agent) => agent.id !== current?.agent) ?? catalog[0] ?? agents[0];
+    const fallback =
+      catalog.find((agent) => agent.id !== current?.agent) ?? catalog[0] ?? agents[0];
     setTarget(fallback.id);
   }, [open, sessions, currentId]);
 
@@ -103,7 +104,9 @@ export function HandoffDialog({
 
         {mode === "switch" && (
           <div className="border-b border-white/[0.06] px-5 py-3">
-            <div className="text-[9.5px] uppercase tracking-[0.12em] text-white/28">接管的执行器</div>
+            <div className="text-[9.5px] uppercase tracking-[0.12em] text-white/28">
+              接管的执行器
+            </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {catalog
                 .filter((agent) => agent.id !== sessions.find((s) => s.id === currentId)?.agent)
@@ -132,7 +135,9 @@ export function HandoffDialog({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
           {candidates.length === 0 && (
-            <div className="py-10 text-center text-[11px] text-white/30">还没有其他会话可以引入</div>
+            <div className="py-10 text-center text-[11px] text-white/30">
+              还没有其他会话可以引入
+            </div>
           )}
           <div className="space-y-2">
             {candidates.map((session) => {
@@ -160,7 +165,12 @@ export function HandoffDialog({
                   >
                     <Check size={10} strokeWidth={3.2} />
                   </span>
-                  <AgentBadge agentId={session.agent} size={18} className="mt-[1px]" catalog={catalog} />
+                  <AgentBadge
+                    agentId={session.agent}
+                    size={18}
+                    className="mt-[1px]"
+                    catalog={catalog}
+                  />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate text-[11.5px] font-medium text-white/80">
@@ -173,7 +183,7 @@ export function HandoffDialog({
                     </span>
                     <span className="mt-1 flex items-center gap-2 text-[9px] text-white/22">
                       <FileText size={9} />
-                      {(messages[session.id]?.length ?? 0)} 条消息
+                      {messages[session.id]?.length ?? 0} 条消息
                       {chars > 0 && <span>· 约 {Math.ceil(chars / 2)} 字</span>}
                     </span>
                   </span>
@@ -185,7 +195,9 @@ export function HandoffDialog({
 
         <div className="flex items-center gap-2 border-t border-white/[0.07] px-5 py-3.5">
           <span className="text-[9.5px] text-white/28">
-            {selected.length > 0 ? `已选 ${selected.length} 份 · 约 ${totalChars} 字符` : "可只带走当前会话"}
+            {selected.length > 0
+              ? `已选 ${selected.length} 份 · 约 ${totalChars} 字符`
+              : "可只带走当前会话"}
           </span>
           <div className="ml-auto flex items-center gap-2">
             <button

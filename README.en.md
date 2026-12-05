@@ -80,6 +80,46 @@ AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp npm run tauri dev
 npm run check          # tsc --noEmit + vite build + daemon typecheck
 npm run acp:selfcheck  # real ACP client against scripts/mock-acp: initialize/session/prompt/approval/cancel
 ```
+## Commit conventions
+
+Commit messages use a Conventional Commits type plus a Chinese description, for example:
+
+```text
+feat(daemon): 会话切换后同步模型标签
+fix(ui): 停止按钮在流式输出中途失效
+docs: 补充 Windows 上的安装步骤
+```
+
+| type | Use it for |
+| --- | --- |
+| `feat` | A new feature |
+| `fix` | A bug fix |
+| `docs` | Documentation only |
+| `style` | Formatting and whitespace, no logic change |
+| `refactor` | Refactoring without changing behaviour |
+| `perf` | Performance |
+| `test` | Tests |
+| `build` | Build system or dependencies |
+| `ci` | CI configuration |
+| `chore` | Housekeeping (releases, scaffolding) |
+| `revert` | Reverting a commit |
+
+The rules live in `commitlint.config.mjs`: the type must be one of the above (lower-case), the description must contain Chinese (release tags such as `chore(release): v0.2.3` are exempt), a trailing `。` is rejected, and the header is limited to 100 characters.
+
+### Two hooks
+
+- `pre-commit`: `lint-staged` runs `prettier --write` on the staged files only and folds the result into the commit. Type checking and the build stay in `npm run check` instead of the hook, which would be too slow.
+- `commit-msg`: `commitlint` rejects a message that does not follow the rules.
+
+Both are installed by `husky` through the `prepare` script on `npm install`. To run them by hand:
+
+```bash
+npm run format          # prettier --write .
+npm run format:check    # prettier --check . (also what CI runs)
+echo 'feat: 一句话' | npx commitlint   # try a single message
+```
+
+CI's `Commit messages` job checks only the commits this push or pull request introduces (`git log <base>..HEAD`). History predates the rule and is left alone.
 ## Stack
 
 - **Shell**: Tauri 2 (Rust) — native macOS vibrancy (`NSVisualEffectMaterial::UnderWindowBackground`) and Windows Mica/Acrylic, falling back to the plain glass CSS on Linux

@@ -26,12 +26,7 @@ import {
   ensureDaemonInfo,
   waitForDaemon,
 } from "./lib/daemon";
-import type {
-  DetectedAgent,
-  EnvInfo,
-  PermissionRequest,
-  ProviderConfig,
-} from "./lib/daemon";
+import type { DetectedAgent, EnvInfo, PermissionRequest, ProviderConfig } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -82,7 +77,6 @@ function buildSession(meta: Agent): Session {
     updatedAt: now,
   };
 }
-
 
 export default function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -510,7 +504,9 @@ export default function App() {
       );
       setWorktreeBusy(false);
       if (!result?.ok) {
-        setNotice(`移除工作树失败：${result && "error" in result ? result.error : "agentd 没有响应"}`);
+        setNotice(
+          `移除工作树失败：${result && "error" in result ? result.error : "agentd 没有响应"}`,
+        );
         return;
       }
       setSessions((prev) =>
@@ -523,7 +519,9 @@ export default function App() {
     const result = await createWorktree();
     setWorktreeBusy(false);
     if (!result?.ok) {
-      setNotice(`创建隔离工作树失败：${result && "error" in result ? result.error : "agentd 没有响应"}`);
+      setNotice(
+        `创建隔离工作树失败：${result && "error" in result ? result.error : "agentd 没有响应"}`,
+      );
       return;
     }
     setSessions((prev) =>
@@ -846,7 +844,10 @@ export default function App() {
             busy={busy}
             branch={git?.branch ?? env?.branch ?? null}
             changedFiles={git?.count ?? null}
-            contextChars={activeMessages.reduce((sum, message) => sum + messageText(message).length, 0)}
+            contextChars={activeMessages.reduce(
+              (sum, message) => sum + messageText(message).length,
+              0,
+            )}
             contextBudget={14000}
             worktreeBranch={activeSession.worktree?.branch ?? null}
             worktreeBusy={worktreeBusy}

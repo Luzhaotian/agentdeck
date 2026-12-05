@@ -8,19 +8,25 @@ const isTs = mock.endsWith(".ts");
 async function turn(autoApprove: boolean) {
   let text = "";
   const seen: string[] = [];
-  const client = AcpClient.start(isTs ? "bun" : mock, [...(isTs ? [mock] : []), "--acp"], process.cwd(), {
-    onText: (chunk) => {
-      text += chunk;
+  const client = AcpClient.start(
+    isTs ? "bun" : mock,
+    [...(isTs ? [mock] : []), "--acp"],
+    process.cwd(),
+    {
+      onText: (chunk) => {
+        text += chunk;
+      },
+      onTool: (title) => seen.push(title),
+      onMeta: (info) => seen.push("meta:" + (info.model ?? "")),
+      onPermission: async (request) => {
+        seen.push("ask:" + request.title);
+        if (!autoApprove) return null;
+        const allow =
+          request.options.find((option) => option.kind?.startsWith("allow")) ?? request.options[0];
+        return allow?.optionId ?? null;
+      },
     },
-    onTool: (title) => seen.push(title),
-    onMeta: (info) => seen.push("meta:" + (info.model ?? "")),
-    onPermission: async (request) => {
-      seen.push("ask:" + request.title);
-      if (!autoApprove) return null;
-      const allow = request.options.find((option) => option.kind?.startsWith("allow")) ?? request.options[0];
-      return allow?.optionId ?? null;
-    },
-  });
+  );
   try {
     await client.handshake(process.cwd());
     const stopReason = await client.prompt("列一下当前目录");

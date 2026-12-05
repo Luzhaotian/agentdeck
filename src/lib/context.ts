@@ -74,9 +74,7 @@ export function buildPrompt(
       const summary = transcript(source, MAX_HANDOFF);
       if (!summary) continue;
       const agent = catalog.find((item) => item.id === session.agent)?.name ?? session.agent;
-      sections.push(
-        `### ${agent} · ${session.title}（${session.time}）\n${summary}`,
-      );
+      sections.push(`### ${agent} · ${session.title}（${session.time}）\n${summary}`);
     }
     if (sections.length) {
       parts.push(`## 交接摘要（来自其他 Agent）\n${sections.join("\n\n")}`);

@@ -85,7 +85,9 @@ export function ContextPanel({
             catalog={catalog}
           />
         )}
-        {tab === "changes" && <ChangesTab messages={messages} active cwd={session.worktree?.path} />}
+        {tab === "changes" && (
+          <ChangesTab messages={messages} active cwd={session.worktree?.path} />
+        )}
         {tab === "plan" && <PlanTab messages={messages} />}
       </div>
     </aside>
@@ -124,15 +126,10 @@ function ContextTab({
         <div className="mt-1 text-[9.5px] text-white/28">{agent?.name}</div>
         <div className="mt-2.5 flex items-center justify-between text-[9px] text-white/25">
           <span>本轮上下文预算</span>
-          <span className="text-white/45">
-            {chars.toLocaleString()} / 14,000 字符
-          </span>
+          <span className="text-white/45">{chars.toLocaleString()} / 14,000 字符</span>
         </div>
         <div className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-white/[0.07]">
-          <div
-            className="h-full rounded-full bg-[#9db4ff]"
-            style={{ width: percent + "%" }}
-          />
+          <div className="h-full rounded-full bg-[#9db4ff]" style={{ width: percent + "%" }} />
         </div>
         <div className="mt-1.5 text-[9px] text-white/20">
           {messages.length} 条消息 · 每轮自动携带
@@ -209,14 +206,18 @@ function ChangesTab({
   const diffs = useMemo(
     () =>
       messages.flatMap((message) =>
-        message.blocks.filter((block): block is Extract<Block, { kind: "diff" }> => block.kind === "diff"),
+        message.blocks.filter(
+          (block): block is Extract<Block, { kind: "diff" }> => block.kind === "diff",
+        ),
       ),
     [messages],
   );
   const tools = useMemo(
     () =>
       messages.flatMap((message) =>
-        message.blocks.filter((block): block is Extract<Block, { kind: "tool" }> => block.kind === "tool"),
+        message.blocks.filter(
+          (block): block is Extract<Block, { kind: "tool" }> => block.kind === "tool",
+        ),
       ),
     [messages],
   );
@@ -365,7 +366,9 @@ function ChangesTab({
                     读取 patch…
                   </div>
                 ) : !diff || !diff.ok ? (
-                  <div className="py-1 text-[9px] text-white/25">{diff?.error ?? "读取 diff 失败"}</div>
+                  <div className="py-1 text-[9px] text-white/25">
+                    {diff?.error ?? "读取 diff 失败"}
+                  </div>
                 ) : diff.patch ? (
                   <pre className="min-w-max font-mono text-[9.5px] leading-[1.6]">
                     {diff.patch.split("\n").map((line, index) => {
@@ -389,7 +392,9 @@ function ChangesTab({
                     })}
                   </pre>
                 ) : (
-                  <div className="py-1 text-[9px] text-white/25">{diff.empty || "没有可显示的差异"}</div>
+                  <div className="py-1 text-[9px] text-white/25">
+                    {diff.empty || "没有可显示的差异"}
+                  </div>
                 )}
                 {diff?.truncated && (
                   <div className="pt-1 text-[9px] text-white/20">patch 过长，已截断显示。</div>
@@ -433,7 +438,10 @@ function ChangesTab({
         <div className="px-1 text-[9.5px] text-white/20">暂无</div>
       ) : (
         tools.slice(-8).map((tool, index) => (
-          <div key={index} className="flex items-center gap-1.5 px-1 py-[3px] text-[9.5px] text-white/35">
+          <div
+            key={index}
+            className="flex items-center gap-1.5 px-1 py-[3px] text-[9.5px] text-white/35"
+          >
             <span className="w-[52px] shrink-0 text-white/25">{tool.name}</span>
             <span className="min-w-0 flex-1 truncate font-mono">{tool.target}</span>
           </div>

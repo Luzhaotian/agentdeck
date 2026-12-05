@@ -18,14 +18,19 @@ async function run(label: string, answer: "allow" | "refuse") {
   const log: string[] = [];
   let finished = false;
   const done = new Promise<void>((resolve) => {
-    const timer = setTimeout(() => { log.push("TIMEOUT"); resolve(); }, 15000);
+    const timer = setTimeout(() => {
+      log.push("TIMEOUT");
+      resolve();
+    }, 15000);
     ws.onmessage = (event) => {
       const msg = JSON.parse(String(event.data));
       if (msg.type === "chunk") {
         const text = String(msg.text).replace(/\s+/g, " ").trim();
         if (text) log.push("chunk:" + text);
       } else if (msg.type === "permission") {
-        log.push("permission(" + msg.options.map((o: any) => o.name + "/" + o.kind).join(",") + ")");
+        log.push(
+          "permission(" + msg.options.map((o: any) => o.name + "/" + o.kind).join(",") + ")",
+        );
         const option = msg.options.find((o: any) => o.kind.startsWith("allow"));
         const optionId = answer === "allow" ? option.optionId : null;
         void (async () => {
@@ -40,14 +45,25 @@ async function run(label: string, answer: "allow" | "refuse") {
               session: msg.session,
             }),
           );
-          reply.onmessage = () => { log.push("ack"); reply.close(); };
+          reply.onmessage = () => {
+            log.push("ack");
+            reply.close();
+          };
         })();
       } else if (msg.type === "done") {
         log.push("done(" + (msg.stopReason ?? (msg.cancelled ? "cancelled" : "ok")) + ")");
-        if (!finished) { finished = true; clearTimeout(timer); resolve(); }
+        if (!finished) {
+          finished = true;
+          clearTimeout(timer);
+          resolve();
+        }
       } else if (msg.type === "error") {
         log.push("error:" + msg.message);
-        if (!finished) { finished = true; clearTimeout(timer); resolve(); }
+        if (!finished) {
+          finished = true;
+          clearTimeout(timer);
+          resolve();
+        }
       } else if (msg.type === "meta") {
         log.push("meta:" + msg.model);
       }
@@ -114,7 +130,11 @@ async function concurrent() {
   await waitFor(() => Boolean(a.permission()) && Boolean(b.permission()), "both permissions");
 
   if (a.permission().session !== "s-a" || b.permission().session !== "s-b") {
-    console.log("CONCURRENT FAILED: session not echoed", a.permission().session, b.permission().session);
+    console.log(
+      "CONCURRENT FAILED: session not echoed",
+      a.permission().session,
+      b.permission().session,
+    );
     process.exit(1);
   }
 
@@ -140,11 +160,16 @@ async function concurrent() {
   b.ws.close();
 
   console.log(
-    "CONCURRENT answeredB(by session)=" + answeredB +
-      " bDone=" + bSettled +
-      " aUntouchedWhileB=" + aStillParked +
-      " answeredA=" + answeredA +
-      " aDone=" + aSettled,
+    "CONCURRENT answeredB(by session)=" +
+      answeredB +
+      " bDone=" +
+      bSettled +
+      " aUntouchedWhileB=" +
+      aStillParked +
+      " answeredA=" +
+      answeredA +
+      " aDone=" +
+      aSettled,
   );
   const ok = answeredB && bSettled && aStillParked && answeredA && aSettled;
   console.log(ok ? "CONCURRENT OK" : "CONCURRENT FAILED");

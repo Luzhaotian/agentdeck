@@ -257,29 +257,33 @@ export function SettingsDialog({
                     provider.id === activeId ? "text-white/90" : "text-white/55",
                   )}
                 >
-                <AgentBadge
-                  agentId={`provider:${provider.id}`}
-                  catalog={[
-                    {
-                      id: `provider:${provider.id}`,
-                      name: provider.name,
-                      short: (provider.name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2) || "API").toUpperCase(),
-                      color: provider.color || "#8fa8ff",
-                      kind: "api",
-                      tagline: "",
-                      models: provider.models,
-                      defaultModel: provider.defaultModel,
-                    },
-                  ]}
-                  size={18}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[11px] font-medium">{provider.name || "未命名"}</span>
-                  <span className="block truncate text-[8.5px] text-white/25">
-                    {provider.protocol === "anthropic" ? "Anthropic 协议" : "OpenAI 兼容"}
-                    {provider.apiKey || provider.hasKey ? " · 已有 Key" : " · 无 Key"}
+                  <AgentBadge
+                    agentId={`provider:${provider.id}`}
+                    catalog={[
+                      {
+                        id: `provider:${provider.id}`,
+                        name: provider.name,
+                        short: (
+                          provider.name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2) || "API"
+                        ).toUpperCase(),
+                        color: provider.color || "#8fa8ff",
+                        kind: "api",
+                        tagline: "",
+                        models: provider.models,
+                        defaultModel: provider.defaultModel,
+                      },
+                    ]}
+                    size={18}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[11px] font-medium">
+                      {provider.name || "未命名"}
+                    </span>
+                    <span className="block truncate text-[8.5px] text-white/25">
+                      {provider.protocol === "anthropic" ? "Anthropic 协议" : "OpenAI 兼容"}
+                      {provider.apiKey || provider.hasKey ? " · 已有 Key" : " · 无 Key"}
+                    </span>
                   </span>
-                </span>
                 </button>
                 {/* A real button, not a span nested in the row button: WebKit
                     does not hit-test interactive children inside a <button>,
@@ -335,9 +339,10 @@ export function SettingsDialog({
             <div className="min-w-0 flex-1">
               <div className="text-[13.5px] font-semibold text-white/90">设置</div>
               <p className="mt-0.5 text-[10.5px] leading-relaxed text-white/35">
-                Key 存进系统钥匙串（macOS 是登录钥匙串，service <span className="font-mono text-white/45">AgentDeck</span>），
-                其他平台退回 <span className="font-mono text-white/45">agentdeck.db</span> 的 settings 表；两者都不会随会话快照导出。
-                只监听 127.0.0.1 的 agentd 负责转发请求。
+                Key 存进系统钥匙串（macOS 是登录钥匙串，service{" "}
+                <span className="font-mono text-white/45">AgentDeck</span>）， 其他平台退回{" "}
+                <span className="font-mono text-white/45">agentdeck.db</span> 的 settings
+                表；两者都不会随会话快照导出。 只监听 127.0.0.1 的 agentd 负责转发请求。
               </p>
             </div>
             <button
@@ -421,7 +426,9 @@ export function SettingsDialog({
                     <button
                       type="button"
                       title={reveal[active.id] ? "隐藏" : "显示"}
-                      onClick={() => setReveal((prev) => ({ ...prev, [active.id]: !prev[active.id] }))}
+                      onClick={() =>
+                        setReveal((prev) => ({ ...prev, [active.id]: !prev[active.id] }))
+                      }
                       className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[8px] border border-white/[0.08] text-white/40 transition hover:bg-white/[0.06] hover:text-white/75"
                     >
                       {reveal[active.id] ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -433,7 +440,10 @@ export function SettingsDialog({
                       onClick={() => onDiscover(active)}
                       className="flex h-[34px] shrink-0 items-center gap-1 rounded-[8px] border border-[#8fa8ff]/30 bg-[#8fa8ff]/10 px-2 text-[10px] text-[#a3b7ff] transition hover:bg-[#8fa8ff]/18 disabled:opacity-50"
                     >
-                      <RefreshCw size={11} className={busy[active.id] ? "animate-spin" : undefined} />
+                      <RefreshCw
+                        size={11}
+                        className={busy[active.id] ? "animate-spin" : undefined}
+                      />
                       拉取模型
                     </button>
                   </div>
@@ -523,7 +533,9 @@ export function SettingsDialog({
                 <div className="flex items-center gap-2 rounded-[9px] border border-white/[0.055] bg-black/15 px-3 py-2">
                   <Zap size={12} className="shrink-0 text-[#e6c07b]" />
                   <span className="text-[9.5px] leading-relaxed text-white/30">
-                    API 模式只做对话，不会读写本机文件、不会跑命令，也没有审批卡片；需要改代码时请用侧栏里的 CLI 执行器。
+                    API
+                    模式只做对话，不会读写本机文件、不会跑命令，也没有审批卡片；需要改代码时请用侧栏里的
+                    CLI 执行器。
                   </span>
                 </div>
               </div>
@@ -531,9 +543,7 @@ export function SettingsDialog({
           </div>
 
           <div className="flex items-center gap-2 border-t border-white/[0.07] px-5 py-3.5">
-            <span className="text-[9.5px] text-white/25">
-              保存后侧栏会多出对应分组 · ⌘↩ 保存
-            </span>
+            <span className="text-[9.5px] text-white/25">保存后侧栏会多出对应分组 · ⌘↩ 保存</span>
             <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"

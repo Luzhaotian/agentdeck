@@ -23,7 +23,10 @@ function chunk(text: string) {
   send({
     jsonrpc: "2.0",
     method: "session/update",
-    params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } },
+    params: {
+      sessionId,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+    },
   });
 }
 
@@ -82,7 +85,10 @@ async function runPrompt(id: number, text: string) {
 function handle(message: any) {
   // Response to our permission request.
   if (message.id === 9001 && permissionWaiter) {
-    const optionId = message.result?.outcome?.outcome === "selected" ? String(message.result.outcome.optionId) : null;
+    const optionId =
+      message.result?.outcome?.outcome === "selected"
+        ? String(message.result.outcome.optionId)
+        : null;
     const waiter = permissionWaiter;
     permissionWaiter = null;
     waiter(optionId);
@@ -124,7 +130,11 @@ function handle(message: any) {
   }
 
   if (message.id !== undefined) {
-    send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unsupported: " + message.method } });
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -32601, message: "unsupported: " + message.method },
+    });
   }
 }
 

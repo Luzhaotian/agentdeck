@@ -12,7 +12,11 @@
     "tauri": "tauri",
     "daemon:dev": "bun run daemon/src/index.ts",
     "daemon:build": "bash scripts/build-sidecar.sh",
-    "acp:selfcheck": "bun scripts/acp-selfcheck.ts"
+    "acp:selfcheck": "bun scripts/acp-selfcheck.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "commitlint": "commitlint --edit",
+    "prepare": "husky"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
@@ -23,14 +27,22 @@
     "tailwind-merge": "^2.5.5"
   },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@tailwindcss/vite": "^4.0.0",
     "@tauri-apps/cli": "^2.0.0",
     "@types/bun": "^1.1.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.3",
+    "prettier": "^3.10.2",
     "tailwindcss": "^4.0.0",
     "typescript": "~5.7.2",
     "vite": "^6.0.5"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,mjs,cjs,json,css}": "prettier --write"
   }
 }

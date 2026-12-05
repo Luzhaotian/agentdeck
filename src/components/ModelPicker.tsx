@@ -27,10 +27,7 @@ export function ModelPicker({ agentId, model, onChange, className, catalog = age
         <AgentBadge agentId={agentId} size={20} catalog={catalog} />
         <span className="max-w-[150px] truncate font-medium tracking-[-0.01em]">{model}</span>
         <span className="hidden text-[10px] text-white/30 sm:inline">{current.name}</span>
-        <ChevronDown
-          size={13}
-          className={cn("text-white/35 transition", open && "rotate-180")}
-        />
+        <ChevronDown size={13} className={cn("text-white/35 transition", open && "rotate-180")} />
       </button>
 
       {open && (

@@ -70,8 +70,7 @@ export function Sidebar({
     const q = query.trim().toLowerCase();
     if (!q) return sessions;
     return sessions.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) || item.preview.toLowerCase().includes(q),
+      (item) => item.title.toLowerCase().includes(q) || item.preview.toLowerCase().includes(q),
     );
   }, [sessions, query]);
 
@@ -105,7 +104,8 @@ export function Sidebar({
     [catalog, isInstalled],
   );
 
-  const firstUsable = installed.find((agent) => detection?.[agent.id]?.wired ?? true) ?? installed[0];
+  const firstUsable =
+    installed.find((agent) => detection?.[agent.id]?.wired ?? true) ?? installed[0];
   const visibleSessions = useMemo(
     // byAgent is a Map: Object.values() would always be empty here.
     () => Array.from(byAgent.values()).reduce((sum, list) => sum + list.length, 0),
@@ -127,8 +127,12 @@ export function Sidebar({
         </div>
         {!collapsed && (
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold tracking-[-0.015em] text-white/92">AgentDeck</div>
-            <div className="text-[9.5px] uppercase tracking-[0.14em] text-white/28">command deck</div>
+            <div className="text-[13px] font-semibold tracking-[-0.015em] text-white/92">
+              AgentDeck
+            </div>
+            <div className="text-[9.5px] uppercase tracking-[0.14em] text-white/28">
+              command deck
+            </div>
           </div>
         )}
         {!collapsed && (
@@ -252,7 +256,9 @@ export function Sidebar({
                       {loggedOut ? "未登录" : "未接入"}
                     </span>
                   )}
-                  <span className="ml-auto text-[9px] tabular-nums text-white/20">{items.length}</span>
+                  <span className="ml-auto text-[9px] tabular-nums text-white/20">
+                    {items.length}
+                  </span>
                   <button
                     type="button"
                     onClick={() => onNew(agent.id)}
@@ -284,7 +290,9 @@ export function Sidebar({
                     title={usable ? `用 ${agent.name} 新建会话` : `${agent.name} 未接入`}
                     className={cn(
                       "no-drag flex h-5 w-5 items-center justify-center rounded-[5px] transition",
-                      usable ? "text-white/20 hover:bg-white/[0.08] hover:text-white/70" : "text-white/10",
+                      usable
+                        ? "text-white/20 hover:bg-white/[0.08] hover:text-white/70"
+                        : "text-white/10",
                     )}
                   >
                     <Plus size={11} />
@@ -297,10 +305,10 @@ export function Sidebar({
                   {agent.kind === "api"
                     ? "暂无会话"
                     : !detected?.path
-                    ? "未检测到可执行文件"
-                    : loggedOut
-                      ? "未登录，暂不能新建会话"
-                      : "暂无会话"}
+                      ? "未检测到可执行文件"
+                      : loggedOut
+                        ? "未登录，暂不能新建会话"
+                        : "暂无会话"}
                 </div>
               )}
 
@@ -341,54 +349,54 @@ export function Sidebar({
                           {group}
                         </div>
                       )}
-                    <button
-                      type="button"
-                      onClick={() => onSelect(session.id)}
-                      className={cn(
-                        "no-drag group relative flex w-full items-start gap-2 rounded-[10px] px-2 py-2 text-left transition",
-                        active
-                          ? "bg-white/[0.085] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
-                          : "hover:bg-white/[0.04]",
-                      )}
-                    >
-                      <span className="mt-[6px] flex w-1.5 shrink-0 justify-center">
-                        <span
-                          className={cn(
-                            "h-[5px] w-[5px] rounded-full",
-                            session.state === "running"
-                              ? "bg-[#7fd4c1] shadow-[0_0_8px_rgba(127,212,193,0.7)] pulse-dot"
-                              : active
-                                ? "bg-white/45"
-                                : "bg-white/15",
-                          )}
-                        />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1.5">
-                          <span className="truncate text-[11.5px] font-medium tracking-[-0.005em] text-white/85">
-                            {session.title}
+                      <button
+                        type="button"
+                        onClick={() => onSelect(session.id)}
+                        className={cn(
+                          "no-drag group relative flex w-full items-start gap-2 rounded-[10px] px-2 py-2 text-left transition",
+                          active
+                            ? "bg-white/[0.085] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
+                            : "hover:bg-white/[0.04]",
+                        )}
+                      >
+                        <span className="mt-[6px] flex w-1.5 shrink-0 justify-center">
+                          <span
+                            className={cn(
+                              "h-[5px] w-[5px] rounded-full",
+                              session.state === "running"
+                                ? "bg-[#7fd4c1] shadow-[0_0_8px_rgba(127,212,193,0.7)] pulse-dot"
+                                : active
+                                  ? "bg-white/45"
+                                  : "bg-white/15",
+                            )}
+                          />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-[11.5px] font-medium tracking-[-0.005em] text-white/85">
+                              {session.title}
+                            </span>
+                            {session.state === "running" && (
+                              <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold uppercase tracking-[0.08em] text-[#7fd4c1]">
+                                live
+                              </span>
+                            )}
                           </span>
-                          {session.state === "running" && (
-                            <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold uppercase tracking-[0.08em] text-[#7fd4c1]">
-                              live
-                            </span>
-                          )}
+                          <span className="mt-[3px] block truncate text-[10px] leading-[1.45] text-white/30">
+                            {session.preview}
+                          </span>
+                          <span className="mt-[4px] flex items-center gap-1.5 text-[9px] text-white/22">
+                            <span className="max-w-[120px] truncate">{session.model}</span>
+                            <span className="text-white/12">·</span>
+                            <span className="shrink-0">{session.time}</span>
+                            {(session.handoffs?.length ?? 0) > 0 && (
+                              <span className="shrink-0 rounded bg-[#b48cff]/10 px-1 text-[8px] text-[#c4a7ff]">
+                                带 {session.handoffs?.length} 份记录
+                              </span>
+                            )}
+                          </span>
                         </span>
-                        <span className="mt-[3px] block truncate text-[10px] leading-[1.45] text-white/30">
-                          {session.preview}
-                        </span>
-                        <span className="mt-[4px] flex items-center gap-1.5 text-[9px] text-white/22">
-                          <span className="max-w-[120px] truncate">{session.model}</span>
-                          <span className="text-white/12">·</span>
-                          <span className="shrink-0">{session.time}</span>
-                          {(session.handoffs?.length ?? 0) > 0 && (
-                            <span className="shrink-0 rounded bg-[#b48cff]/10 px-1 text-[8px] text-[#c4a7ff]">
-                              带 {session.handoffs?.length} 份记录
-                            </span>
-                          )}
-                        </span>
-                      </span>
-                    </button>
+                      </button>
                     </div>
                   );
                 })}
@@ -450,7 +458,9 @@ export function Sidebar({
                   {initials(env?.user ?? "me")}
                 </div>
                 <div className="min-w-0">
-                  <div className="truncate text-[10.5px] text-white/60">{env?.user ?? "本机用户"}</div>
+                  <div className="truncate text-[10.5px] text-white/60">
+                    {env?.user ?? "本机用户"}
+                  </div>
                   <div className="truncate text-[9px] text-white/25">
                     {env ? `agentd ${env.version}` : "agentd 未连接"}
                   </div>

@@ -63,11 +63,7 @@ function refusePending(ws: Bun.ServerWebSocket<SocketData>) {
  * refused quietly (the parked turn times out to "refused") rather than approving
  * a different session's command.
  */
-function settlePermission(
-  id: number,
-  optionId: string | null,
-  session?: string,
-): boolean {
+function settlePermission(id: number, optionId: string | null, session?: string): boolean {
   let target = pendingPermissions.get(id);
   // A reply that reaches the daemon with the wrong session for that id is a
   // bug (or a stale client); refusing beats approving someone else's command.
@@ -307,9 +303,7 @@ function readSettingsRow(): Settings {
     db.run(
       "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT NOT NULL)",
     );
-    const row = db.query("SELECT json FROM settings WHERE id = 1").get() as
-      | { json: string }
-      | null;
+    const row = db.query("SELECT json FROM settings WHERE id = 1").get() as { json: string } | null;
     return row ? normalizeSettings(JSON.parse(row.json)) : emptySettings();
   } catch {
     return emptySettings();
@@ -385,9 +379,7 @@ function resolveProvider(agent: string, inline: unknown): ProviderConfig | null 
 function loadSnapshot() {
   if (!db) return null;
   try {
-    const row = db.query("SELECT json FROM snapshot WHERE id = 1").get() as
-      | { json: string }
-      | null;
+    const row = db.query("SELECT json FROM snapshot WHERE id = 1").get() as { json: string } | null;
     return row ? JSON.parse(row.json) : null;
   } catch {
     return null;
@@ -573,10 +565,7 @@ function gitState(cwd: string) {
     }
   }
 
-  const statusOut = git(
-    ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    root,
-  ).out;
+  const statusOut = git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], root).out;
   const entries = statusOut.split("\0").filter((item) => item.length > 0);
   const files: GitFile[] = [];
   for (let index = 0; index < entries.length && files.length < MAX_FILES; index += 1) {
@@ -629,7 +618,8 @@ function gitDiff(cwd: string, path: string) {
 
 /* ------------------------------------------------------------- git worktrees */
 
-type WorktreeCreated = { ok: true; path: string; branch: string; repo: string } | { ok: false; error: string };
+type WorktreeCreated =
+  { ok: true; path: string; branch: string; repo: string } | { ok: false; error: string };
 
 /** One throwaway branch + checkout per run, so a turn never lands straight on main. */
 function worktreeCreate(cwd: string): WorktreeCreated {
@@ -668,7 +658,8 @@ function worktreeRemove(cwd: string, path: string, branch?: string) {
   const rm = git(["worktree", "remove", "--force", path], cwd);
   git(["worktree", "prune"], cwd);
   if (branch && branch.startsWith("agentdeck/")) git(["branch", "-D", branch], cwd);
-  if (rm.code !== 0) return { ok: false, error: rm.err.trim().slice(0, 400) || "git worktree remove 失败" };
+  if (rm.code !== 0)
+    return { ok: false, error: rm.err.trim().slice(0, 400) || "git worktree remove 失败" };
   return { ok: true };
 }
 
@@ -708,9 +699,23 @@ const AGENT_PROBES: {
   authArgs?: string[];
 }[] = [
   { id: "claude", name: "Claude Code", binary: "claude", wired: true, tested: true },
-  { id: "codex", name: "Codex", binary: "codex", wired: true, tested: false, authArgs: ["login", "status"] },
+  {
+    id: "codex",
+    name: "Codex",
+    binary: "codex",
+    wired: true,
+    tested: false,
+    authArgs: ["login", "status"],
+  },
   { id: "cursor", name: "Cursor Agent", binary: "cursor-agent", wired: true, tested: false },
-  { id: "qoder", name: "Qoder", binary: "qoderclicn", alternate: "qoder", wired: true, tested: false },
+  {
+    id: "qoder",
+    name: "Qoder",
+    binary: "qoderclicn",
+    alternate: "qoder",
+    wired: true,
+    tested: false,
+  },
   { id: "opencode", name: "OpenCode", binary: "opencode", wired: true, tested: false },
 ];
 
@@ -950,7 +955,11 @@ const server = Bun.serve<SocketData>({
         } catch (error) {
           send(ws, {
             type: "git-state",
-            state: { repo: false, files: [], error: error instanceof Error ? error.message : String(error) },
+            state: {
+              repo: false,
+              files: [],
+              error: error instanceof Error ? error.message : String(error),
+            },
           });
         }
         return;
@@ -960,11 +969,19 @@ const server = Bun.serve<SocketData>({
         const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
         const path = String((payload as { path?: string }).path ?? "");
         try {
-          send(ws, { type: "git-diff", diff: path ? gitDiff(cwd, path) : { ok: false, error: "缺少 path" } });
+          send(ws, {
+            type: "git-diff",
+            diff: path ? gitDiff(cwd, path) : { ok: false, error: "缺少 path" },
+          });
         } catch (error) {
           send(ws, {
             type: "git-diff",
-            diff: { ok: false, patch: "", truncated: false, error: error instanceof Error ? error.message : String(error) },
+            diff: {
+              ok: false,
+              patch: "",
+              truncated: false,
+              error: error instanceof Error ? error.message : String(error),
+            },
           });
         }
         return;
@@ -975,7 +992,10 @@ const server = Bun.serve<SocketData>({
         try {
           send(ws, { type: "worktree", result: worktreeCreate(cwd) });
         } catch (error) {
-          send(ws, { type: "worktree", result: { ok: false, error: error instanceof Error ? error.message : String(error) } });
+          send(ws, {
+            type: "worktree",
+            result: { ok: false, error: error instanceof Error ? error.message : String(error) },
+          });
         }
         return;
       }
@@ -987,7 +1007,10 @@ const server = Bun.serve<SocketData>({
         try {
           send(ws, { type: "worktree-removed", result: worktreeRemove(cwd, path, branch) });
         } catch (error) {
-          send(ws, { type: "worktree-removed", result: { ok: false, error: error instanceof Error ? error.message : String(error) } });
+          send(ws, {
+            type: "worktree-removed",
+            result: { ok: false, error: error instanceof Error ? error.message : String(error) },
+          });
         }
         return;
       }
@@ -1018,7 +1041,11 @@ const server = Bun.serve<SocketData>({
             (payload as { provider?: unknown }).provider,
           );
           if (!provider) throw new Error("找不到这个供应商的配置");
-          send(ws, { type: "provider-models", id: provider.id, models: await listModels(provider) });
+          send(ws, {
+            type: "provider-models",
+            id: provider.id,
+            models: await listModels(provider),
+          });
         } catch (error) {
           send(ws, {
             type: "provider-models",
@@ -1094,7 +1121,10 @@ const server = Bun.serve<SocketData>({
       // the prompt is the same composed transcript the CLIs receive.
       const agentName = (payload.agent ?? "").toLowerCase();
       if (agentName.startsWith("provider:") || (payload as { provider?: unknown }).provider) {
-        const provider = resolveProvider(String(payload.agent ?? ""), (payload as { provider?: unknown }).provider);
+        const provider = resolveProvider(
+          String(payload.agent ?? ""),
+          (payload as { provider?: unknown }).provider,
+        );
         if (!provider) {
           send(ws, { type: "error", message: "找不到这个供应商的配置，先在设置里重新保存一次。" });
           return;
@@ -1164,7 +1194,8 @@ const server = Bun.serve<SocketData>({
           onPermission: async (request) => {
             if (payload.autoApprove) {
               const allow =
-                request.options.find((option) => option.kind?.startsWith("allow")) ?? request.options[0];
+                request.options.find((option) => option.kind?.startsWith("allow")) ??
+                request.options[0];
               send(ws, { type: "chunk", text: `\n\n✓ 自动批准：${request.title}\n` });
               return allow?.optionId ?? null;
             }
@@ -1215,13 +1246,19 @@ const server = Bun.serve<SocketData>({
           const stop = await client.prompt(String(payload.text ?? ""));
           if (ws.data.cancelled) return;
           if (!streamed) {
-            send(ws, { type: "error", message: `${acpSpec.label} 没有返回文本（stopReason=${stop}）` });
+            send(ws, {
+              type: "error",
+              message: `${acpSpec.label} 没有返回文本（stopReason=${stop}）`,
+            });
           } else {
             send(ws, { type: "done", stopReason: stop });
           }
         } catch (error) {
           if (!ws.data.cancelled) {
-            send(ws, { type: "error", message: error instanceof Error ? error.message : String(error) });
+            send(ws, {
+              type: "error",
+              message: error instanceof Error ? error.message : String(error),
+            });
           }
         } finally {
           if (ws.data.acp === client) ws.data.acp = undefined;
@@ -1234,7 +1271,10 @@ const server = Bun.serve<SocketData>({
       try {
         command = buildCommand(payload, cwd);
       } catch (error) {
-        send(ws, { type: "error", message: error instanceof Error ? error.message : String(error) });
+        send(ws, {
+          type: "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
         return;
       }
 

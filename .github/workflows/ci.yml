@@ -25,11 +25,41 @@ jobs:
         run: npm run build
       - name: Daemon and scripts (tsc against bun types)
         run: npm run typecheck:daemon
+      - name: Prettier
+        run: npm run format:check
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist
           path: dist
           retention-days: 7
+
+  commitlint:
+    name: Commit messages
+    runs-on: ubuntu-latest
+    # Only the commits this push (or pull request) introduces are checked; the
+    # history predates the rule and rewriting it is not worth the churn.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check the commit range
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="origin/${{ github.base_ref }}"
+            git fetch origin "${{ github.base_ref }}" --depth=1
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            base="${{ github.event.before }}"
+          else
+            base="HEAD~1"
+          fi
+          echo "checking $base..HEAD"
+          git log --format='%h %s' "$base..HEAD"
+          npx commitlint --from "$base" --to HEAD --verbose
 
   sidecar:
     name: Sidecar (${{ matrix.os }})

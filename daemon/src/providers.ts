@@ -48,7 +48,9 @@ export function normalizeSettings(raw: unknown): Settings {
   for (const item of list) {
     const p = (item ?? {}) as Partial<ProviderConfig>;
     const id = String(p.id ?? "").trim();
-    const baseUrl = String(p.baseUrl ?? "").trim().replace(/\/+$/, "");
+    const baseUrl = String(p.baseUrl ?? "")
+      .trim()
+      .replace(/\/+$/, "");
     if (!id || !baseUrl || seen.has(id)) continue;
     seen.add(id);
     const models = (Array.isArray(p.models) ? p.models : [])
@@ -66,9 +68,7 @@ export function normalizeSettings(raw: unknown): Settings {
       hasKey: p.hasKey === true,
       headers:
         p.headers && typeof p.headers === "object"
-          ? Object.fromEntries(
-              Object.entries(p.headers).map(([key, val]) => [key, String(val)]),
-            )
+          ? Object.fromEntries(Object.entries(p.headers).map(([key, val]) => [key, String(val)]))
           : undefined,
     });
   }
@@ -208,7 +208,8 @@ export async function runOpenAiTurn(options: RunTurnOptions, hooks: StreamHooks)
     // Streaming chat chunks; some gateways (and non-streaming errors) put the
     // whole message under `choices[0].message.content`.
     const delta = event?.choices?.[0]?.delta;
-    const text = delta?.content ?? event?.choices?.[0]?.message?.content ?? event?.choices?.[0]?.text;
+    const text =
+      delta?.content ?? event?.choices?.[0]?.message?.content ?? event?.choices?.[0]?.text;
     if (typeof text === "string" && text) hooks.onText(text);
     if (event?.error?.message) throw new Error(String(event.error.message));
   });

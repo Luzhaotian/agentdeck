@@ -36,7 +36,10 @@ export class AcpClient {
   private closed = false;
   sessionId = "";
 
-  private constructor(proc: ReturnType<typeof Bun.spawn>, private hooks: AcpHooks) {
+  private constructor(
+    proc: ReturnType<typeof Bun.spawn>,
+    private hooks: AcpHooks,
+  ) {
     this.proc = proc;
     void this.readLoop();
   }
@@ -131,7 +134,12 @@ export class AcpClient {
           kind: params.toolCall?.kind ? String(params.toolCall.kind) : undefined,
           options,
         });
-        this.respond(message.id, picked ? { outcome: { outcome: "selected", optionId: picked } } : { outcome: { outcome: "cancelled" } });
+        this.respond(
+          message.id,
+          picked
+            ? { outcome: { outcome: "selected", optionId: picked } }
+            : { outcome: { outcome: "cancelled" } },
+        );
         return;
       }
 
@@ -196,7 +204,9 @@ export class AcpClient {
     });
     const info = init?.agentInfo ?? {};
     if (info.name || info.version) {
-      this.hooks.onMeta?.({ model: info.version ? `${info.name ?? "ACP"} ${info.version}` : String(info.name) });
+      this.hooks.onMeta?.({
+        model: info.version ? `${info.name ?? "ACP"} ${info.version}` : String(info.name),
+      });
     }
     const created = await this.request("session/new", { cwd, mcpServers: [] });
     this.sessionId = String(created?.sessionId ?? "");
