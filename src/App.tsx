@@ -23,6 +23,7 @@ import {
   replyPermission,
   saveAppState,
   saveSettings,
+  ensureDaemonInfo,
   waitForDaemon,
 } from "./lib/daemon";
 import type {
@@ -138,6 +139,12 @@ export default function App() {
 
   const refreshDetection = useCallback(async () => {
     if (!isTauri) return false;
+    // A dead sidecar cannot be revived by retrying a socket: ask Rust for a
+    // live one first (it respawns the child when the previous one exited).
+    if (!(await ensureDaemonInfo())) {
+      setDaemonDown(true);
+      return false;
+    }
     const result = await loadAgents();
     if (!result) {
       setDaemonDown(true);

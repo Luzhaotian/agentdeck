@@ -130,6 +130,40 @@ fn daemon_info(state: tauri::State<DaemonState>) -> Option<DaemonInfo> {
     state.info.lock().ok()?.clone()
 }
 
+/// Return the live sidecar, starting a new one when the previous child is gone.
+///
+/// agentd can die on its own (crash, OOM, `kill`). Without this the window keeps
+/// a port that nobody listens on, every request fails, and the only fix is
+/// relaunching the app because the webview cannot spawn a process. Called from
+/// the retry loop, so 「重试连接」 really reconnects.
+#[tauri::command]
+fn ensure_daemon(state: tauri::State<DaemonState>) -> Option<DaemonInfo> {
+    {
+        let mut slot = state.child.lock().ok()?;
+        match slot.as_mut() {
+            Some(process) => match process.try_wait() {
+                // Still running: reuse the port and token it printed.
+                Ok(None) => return state.info.lock().ok()?.clone(),
+                // Exited (or unknowable): fall through and start a new one.
+                _ => *slot = None,
+            },
+            None => {}
+        }
+    }
+
+    // Locks are released here: start_daemon() blocks while it reads the port
+    // line from the child, and holding the mutex across that would deadlock the
+    // window's other commands.
+    let (info, child) = start_daemon()?;
+    if let Ok(mut slot) = state.child.lock() {
+        *slot = Some(child);
+    }
+    if let Ok(mut slot) = state.info.lock() {
+        *slot = Some(info.clone());
+    }
+    Some(info)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -185,7 +219,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![daemon_info])
+        .invoke_handler(tauri::generate_handler![daemon_info, ensure_daemon])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

@@ -160,6 +160,24 @@ let infoPromise: Promise<DaemonInfo | null> | null = null;
  * turned a transient miss into a permanently dead UI ("0 个执行器 / agentd 未
  * 连接") that only a relaunch could fix.
  */
+/**
+ * Same as getDaemonInfo, but asks Rust to start agentd again when the child it
+ * spawned has died. The window cannot spawn a process itself, so a dead sidecar
+ * used to mean "quit and reopen the app"; the retry loop uses this instead.
+ */
+export function ensureDaemonInfo() {
+  infoPromise = invoke<DaemonInfo | null>("ensure_daemon")
+    .catch(() => null)
+    .then((info) => {
+      if (!info || !info.port || !info.token) {
+        infoPromise = null;
+        return null;
+      }
+      return info;
+    });
+  return infoPromise;
+}
+
 export function getDaemonInfo() {
   if (!infoPromise) {
     infoPromise = invoke<DaemonInfo | null>("daemon_info")
@@ -179,7 +197,7 @@ export function getDaemonInfo() {
 export async function waitForDaemon(timeoutMs = 20000): Promise<DaemonInfo | null> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const info = await getDaemonInfo();
+    const info = await ensureDaemonInfo();
     if (info) return info;
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => window.setTimeout(resolve, 400));

@@ -136,6 +136,13 @@ The gear at the bottom of the sidebar (present in collapsed mode too) opens Sett
 - **What API mode cannot do.** It is chat-only — no file reads/writes, no command execution, no approval cards. Switch back to a CLI executor to change code; the UI says so explicitly.
 - **Cancel and errors.** Stop maps to `AbortController.abort()` for API turns. A non-2xx response shows the status and the first 300 characters of the body in the bubble, and a stream that ends with no text raises an explicit error instead of leaving an empty answer.
 
+## One window, one agentd
+
+Three things guarantee a database only ever has one writer:
+
+- **Single instance.** `tauri-plugin-single-instance` is registered first in the builder chain (register it later and the second process starts its own sidecar first; the two 700ms-debounced snapshots then overwrite each other, which looks like lost sessions). Launching the app again just raises the existing window.
+- **One daemon per database.** agentd takes a pid lock (`agentdeck.db.lock`) at startup. If the holder is alive it waits out the 1.5s orphan watchdog window and exits; if the holder is dead it takes over. The lock is removed on exit, so a crash never blocks the next launch. Verified: a second sidecar on the same `AGENTD_DB` exits after 7s with "another daemon already owns" while the first keeps serving.
+- **Disconnects heal themselves.** A failed `daemon_info` is **not cached** (the old code cached `null`, so a window that missed the sidecar sat on "0 executors / agentd not connected" forever). The probe retries every 2.5s while disconnected, the main area shows "agentd 还没连上" with a "重试连接" button, and history reloads once the sidecar answers. A sidecar that **died** is respawned too: the probe calls the Rust `ensure_daemon` command first, which notices the exited child and starts a new one — the webview cannot spawn processes, so before this the only fix was quitting the app. Verified: after `kill`ing agentd the next probe brought a new one up and the UI recovered to 3 executors on its own.
 ## Layout
 
 ```

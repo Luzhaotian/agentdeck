@@ -143,7 +143,7 @@ session/cancel        -> stop the turn
 
 - **单实例。** `tauri-plugin-single-instance` 注册在 builder 最前面（放晚了第二个进程会先起自己的 sidecar，两边 700ms 防抖的快照互相覆盖，表现就是「会话丢了」）。再次双击图标只会把已有窗口提到前面。
 - **一个数据库一个守护进程。** agentd 启动时用 `agentdeck.db.lock`（pid 文件）抢占数据库；发现持有者还活着，就等对方 1.5 秒的孤儿看门狗窗口再退出；持有者已死则直接接管。退出时清锁，所以崩溃留下的锁不会挡住下一次启动。实测：对同一个 `AGENTD_DB` 起第二个 sidecar，7 秒后以「another daemon already owns」退出，第一个照常服务。
-- **连不上会自己重试。** `daemon_info` 的失败**不缓存**（旧实现缓存了 null，于是一个拿不到 sidecar 的窗口会永远停在「0 个执行器 / agentd 未连接」，只能重启）。探测循环连不上时每 2.5 秒重试，主区会显示「agentd 还没连上」和「重试连接」按钮，历史记录在 sidecar 起来之后自动补载。
+- **连不上会自己重试。** `daemon_info` 的失败**不缓存**（旧实现缓存了 null，于是一个拿不到 sidecar 的窗口会永远停在「0 个执行器 / agentd 未连接」，只能重启）。探测循环连不上时每 2.5 秒重试，主区会显示「agentd 还没连上」和「重试连接」按钮，历史记录在 sidecar 起来之后自动补载。**sidecar 自己死掉也能拉起来**：探测前会调 Rust 的 `ensure_daemon`，它发现子进程已经退出就重新 spawn 一个（窗口进程没有能力自己 spawn，旧版本遇到这种情况只能退出重开）。实测：`kill` 掉 agentd 后下一次探测就把新的 sidecar 拉起来了，界面自己恢复成 3 个执行器。
 
 ## 目录结构
 
