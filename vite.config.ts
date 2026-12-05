@@ -17,7 +17,15 @@ export default defineConfig({
     // the child), so docs, sidecar sources, Rust code and stray worktrees are
     // all excluded from the watcher.
     watch: {
-      ignored: ["**/src-tauri/**", "**/daemon/**", "**/.agentdeck/**", "**/*.md"],
+      ignored: [
+        "**/src-tauri/**",
+        "**/daemon/**",
+        "**/.agentdeck/**",
+        "**/*.md",
+        // Editing a workflow reloaded the whole window five times in a row
+        // while a release was being cut; the UI never imports these.
+        "**/.github/**",
+      ],
     },
   },
 });
