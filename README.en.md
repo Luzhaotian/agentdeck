@@ -204,6 +204,8 @@ One-time setup on any Mac:
 4. `openssl base64 -A -in DeveloperID.p12 -out cert-base64.txt` and paste the file into `APPLE_CERTIFICATE`.
 5. Use an app-specific password for `APPLE_PASSWORD`; copy the identity string verbatim into `APPLE_SIGNING_IDENTITY`.
 
+If `security find-identity -v -p codesigning` reports **0 valid identities** after the import, the `.p12` probably lacks the private key or the Apple WWDR intermediate is missing (Certificates → Apple Worldwide Developer Relations on developer.apple.com). The workflow fails there with an explicit message rather than waiting for notarization to reject the build.
+
 What the workflow does (`.github/workflows/release.yml`):
 
 - `Import the Developer ID certificate` imports the `.p12` into a temporary keychain and exports `MACOS_SIGNED=1`. With no `APPLE_CERTIFICATE` it exits early and every signing step is skipped, so forks keep producing unsigned builds.

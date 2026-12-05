@@ -93,7 +93,17 @@ jobs:
           # find other identities, and put ours first.
           security list-keychains -d user -s "$keychain" "$(security default-keychain -d user | tr -d '\"')"
           rm -f "$RUNNER_TEMP/certificate.p12"
-          security find-identity -v -p codesigning "$keychain"
+          identities="$(security find-identity -v -p codesigning "$keychain")"
+          echo "$identities"
+          # Signing with an identity whose chain does not validate produces a
+          # signature Apple rejects, so catch it here with a readable message
+          # instead of a notarization failure ten minutes later.
+          if ! printf '%s' "$identities" | grep -q 'Developer ID Application'; then
+            echo "::error::No valid Developer ID Application identity in the imported keychain." \
+              "Check that the .p12 holds the certificate *and* its private key, and that" \
+              "the Apple WWDR intermediate certificate is installed."
+            exit 1
+          fi
           echo "MACOS_SIGNED=1" >> "$GITHUB_ENV"
 
       # tauri-action creates the release once per matrix job; it only writes the

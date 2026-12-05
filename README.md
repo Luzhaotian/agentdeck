@@ -204,6 +204,8 @@ macOS 首次打开的正确姿势（新版系统的拦截弹窗里**只有「完
 4. `openssl base64 -A -in DeveloperID.p12 -out cert-base64.txt`，把文件内容填进 `APPLE_CERTIFICATE`。
 5. `APPLE_PASSWORD` 用 App 专用密码，`APPLE_TEAM_ID` 在 Membership 详情里；`APPLE_SIGNING_IDENTITY` 直接抄 `security find-identity` 的输出。
 
+若导入后 `security find-identity -v -p codesigning` 显示 **0 valid identities**，多半是 p12 里只有证书没有私钥，或缺了 Apple WWDR 中间证书（developer.apple.com 的 Certificates → Apple Worldwide Developer Relations）。工作流遇到这种情况会直接报错并跳过签名，而不是等到公证失败。
+
 工作流里具体做了什么（`.github/workflows/release.yml`）：
 
 - `Import the Developer ID certificate`：把 p12 导入临时钥匙串并写 `MACOS_SIGNED=1`；`APPLE_CERTIFICATE` 为空时这一步直接跳过，后面的签名步骤也跟着跳过，所以 fork 照样能出包。
