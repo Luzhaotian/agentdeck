@@ -165,7 +165,7 @@ agentdeck/
 2. **sidecar** — a matrix over `ubuntu-latest`, `macos-latest` and `windows-latest`: compile `daemon/src/index.ts` with Bun for the host, boot it, assert `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one. Then two protocol checks against the mock agent: `bun scripts/acp-selfcheck.ts` (the ACP client's allow/refuse paths) and `bun scripts/approval-probe.ts` (the approval bus, including two turns parked at once and a reply routed by session rather than by a stale id). Boot-and-check lives in a single step on purpose: the sidecar exits as soon as its parent goes away, so it cannot survive into a later step. The mock is wired in with `AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`.
 3. **rust** — `cargo check --all-targets` on `src-tauri`, matrix over macOS, Windows and Ubuntu 22.04 (with the Qt/WebKitGTK dev packages installed), after building the sidecar Tauri will bundle.
 
-`.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (cross-compiled from an arm64 runner so it does not wait hours for the last Intel image), Windows x64 (NSIS + MSI) and Linux x64 (deb + AppImage + rpm) — attaching each bundle to the GitHub release. All of them are **unsigned**: macOS needs an Apple Developer ID for Gatekeeper, Windows needs a code-signing certificate for SmartScreen.
+`.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (cross-compiled from an arm64 runner so it does not wait hours for the last Intel image), Windows x64 (NSIS + MSI) and Linux x64 (deb + AppImage + rpm) — attaching each bundle to the GitHub release. The macOS bundles are **signed, notarized and stapled** whenever the Apple secrets are configured (see *Code signing* below) and fall back to unsigned otherwise; Windows SmartScreen would need a separate code-signing certificate, which this repo does not have.
 
 On current macOS the Gatekeeper dialog only offers **Done** and **Move to Trash** — there is no Open button. To run an unsigned build:
 
@@ -174,6 +174,55 @@ On current macOS the Gatekeeper dialog only offers **Done** and **Move to Trash*
 3. As a last resort, bypass LaunchServices with `open -a /Applications/AgentDeck.app`.
 
 On Apple Silicon, download the **`aarch64.dmg`**: the `x64.dmg` contains a thin `x86_64` binary that needs Rosetta 2, and without Rosetta the process exits silently with no window. On Windows, "More info → Run anyway".
+
+## Code signing
+
+Whether the installers are signed depends on the repository secrets, not on the workflow:
+
+| State | Result |
+| --- | --- |
+| no secrets | unsigned bundles, as before; users click *Open Anyway* or run `xattr -dr com.apple.quarantine` |
+| all Apple secrets set | signed with a Developer ID, notarized by `notarytool`, ticket stapled into the `.app` and the `.dmg`, Gatekeeper accepts it |
+
+Secrets (Settings → Secrets and variables → Actions):
+
+| secret | what it is |
+| --- | --- |
+| `APPLE_CERTIFICATE` | base64 of the exported `.p12`: `openssl base64 -A -in DeveloperID.p12 -out cert-base64.txt` |
+| `APPLE_CERTIFICATE_PASSWORD` | the password you gave that `.p12` |
+| `APPLE_SIGNING_IDENTITY` | the full name from `security find-identity -v -p codesigning`, e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID` | the Apple ID email |
+| `APPLE_PASSWORD` | an **app-specific password** from appleid.apple.com, not the login password |
+| `APPLE_TEAM_ID` | Team ID from the membership page |
+| `KEYCHAIN_PASSWORD` | any random string; it only protects the throw-away CI keychain |
+
+One-time setup on any Mac:
+
+1. Join the Apple Developer Program ($99/year). A free account can sign but cannot notarize, so Gatekeeper still blocks the result.
+2. Keychain Access → Certificate Assistant → *Request a Certificate From a Certificate Authority*, save to disk; create a **Developer ID Application** certificate on developer.apple.com, upload the CSR, download the `.cer` and add it to the login keychain.
+3. Expand the certificate under *My Certificates*, right-click the private key → *Export* as `.p12` with a password.
+4. `openssl base64 -A -in DeveloperID.p12 -out cert-base64.txt` and paste the file into `APPLE_CERTIFICATE`.
+5. Use an app-specific password for `APPLE_PASSWORD`; copy the identity string verbatim into `APPLE_SIGNING_IDENTITY`.
+
+What the workflow does (`.github/workflows/release.yml`):
+
+- `Import the Developer ID certificate` imports the `.p12` into a temporary keychain and exports `MACOS_SIGNED=1`. With no `APPLE_CERTIFICATE` it exits early and every signing step is skipped, so forks keep producing unsigned builds.
+- `Sign the sidecar` signs `agentd-<triple>` with the hardened runtime and `src-tauri/Entitlements.plist` (`allow-jit`, `allow-unsigned-executable-memory`, `disable-library-validation` — Bun needs them). The sidecar is a nested executable: leave it unsigned and notarization fails with *code object is not signed at all*.
+- The bundling step gets `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`, so the Tauri CLI runs `notarytool submit --wait` and `xcrun stapler staple` for both the `.app` and the `.dmg`.
+- `Verify the macOS signature` fails the job on `codesign --verify --deep --strict` (including `Contents/MacOS/agentd`); `spctl` and `stapler validate` only warn, because they talk to Apple's CDN and a slow network should not turn a correct build red.
+
+Verify locally:
+
+```bash
+codesign --verify --deep --strict --verbose=2 /Applications/AgentDeck.app
+codesign -dv --verbose=2 /Applications/AgentDeck.app        # Authority=Developer ID Application ...
+spctl -a -vvv -t exec /Applications/AgentDeck.app            # accepted, source=Notarized Developer ID
+xcrun stapler validate /Applications/AgentDeck.app
+```
+
+With the secrets in place you have to **push a new tag** — the workflow only runs on `v*` tags, and existing releases are not re-signed.
+
+Windows SmartScreen needs a different certificate (OV/EV or Azure Trusted Signing; Tauri reads `bundle.windows.certificateThumbprint` or the `AZURE_*` variables). That is not wired up here.
 
 ### Install with curl
 
@@ -300,7 +349,7 @@ Notes:
 ### Checklist for official `homebrew/cask`
 
 1. Join the Apple Developer Program and create a **Developer ID Application** certificate.
-2. Sign the Tauri build (`bundle.macOS.signingIdentity`, or `APPLE_CERTIFICATE` / `APPLE_SIGNING_IDENTITY` in CI), then `notarytool submit --wait` + `xcrun stapler staple` in the release workflow.
+2. Configure the secrets from *Code signing* above and push a signed tag; the workflow signs, notarizes and staples automatically.
 3. Verify: `spctl -a -vvv -t install AgentDeck.app` returns `accepted`, and `codesign -dv --verbose=4` shows the Developer ID.
 4. Meet the notability threshold (or argue the case in the PR), then open a PR with the DMG `sha256` and a passing `brew audit`.
 5. Once merged, `brew install --cask agentdeck` works; later tags need the cask bumped (autobump follows it automatically because the URL is versioned).
@@ -354,7 +403,7 @@ npm run tauri build    # .app/.dmg (macOS), .exe/.msi (Windows), .deb/.AppImage 
 
 `src-tauri/binaries/` is gitignored; run `npm run daemon:build` before `tauri build` (the `externalBin` entry expects `binaries/agentd-<triple>`). Cross-compiling the sidecar from another host works too, since Bun can emit other platforms' binaries: `AGENTD_TARGET=x86_64-pc-windows-msvc npm run daemon:build`.
 
-Signing and notarization are configured through `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`; `src-tauri/Entitlements.plist` already carries the JIT entitlements the Bun sidecar needs.
+Signing and notarization are configured through `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` (plus `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `KEYCHAIN_PASSWORD` in CI — see *Code signing*); `src-tauri/Entitlements.plist` already carries the JIT entitlements the Bun sidecar needs.
 
 ## Detected executors
 
@@ -398,4 +447,4 @@ Two gotchas worth knowing:
 10. ~~Approval bus over `session/request_permission`: a card in the window, answered on a second socket, refused on timeout or close.~~ (ACP agents only; the CLI backends still need `canUseTool`.)
 11. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
 12. ~~Settings pane: API-key access to any OpenAI/Anthropic-compatible model, with a custom base URL and custom model ids.~~
-13. Sign, notarize, staple, ship a DMG and a Homebrew cask.
+13. Homebrew cask. The signing / notarization / stapling pipeline is in place (see *Code signing*); it needs the Apple secrets and a fresh tag.

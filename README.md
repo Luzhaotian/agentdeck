@@ -167,13 +167,62 @@ agentdeck/
 2. **sidecar** —— 矩阵覆盖 `ubuntu-latest`、`macos-latest`、`windows-latest`：用 Bun 为本机编译 `daemon/src/index.ts`，启动它，断言 `/health` 有应答、带 bearer token 时 `/agents` 返回探测列表、不带 token 时返回 **401**。然后对 mock agent 跑两项协议检查：`bun scripts/acp-selfcheck.ts`（ACP 客户端的允许/拒绝路径）和 `bun scripts/approval-probe.ts`（审批总线，包括两个会话同时挂起，以及回执按 session 而不是过期 id 路由）。启动与检查刻意放在同一个步骤里：sidecar 在父进程消失后就会退出，所以它活不到下一个步骤。mock 通过 `AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp` 接入。
 3. **rust** —— 在 `src-tauri` 上跑 `cargo check --all-targets`，矩阵覆盖 macOS、Windows 和 Ubuntu 22.04（预装了 Qt/WebKitGTK 开发包），并先构建 Tauri 将要打包的 sidecar。
 
-`.github/workflows/release.yml` 在推送 `v*` 标签时运行，构建四个目标 —— macOS arm64、macOS x64（在 arm64 runner 上交叉编译，免得为了最后一个 Intel 镜像排上几个小时）、Windows x64（NSIS + MSI）和 Linux x64（deb + AppImage + rpm）—— 并把各自的安装包附加到 GitHub Release。它们全部**未签名**：macOS 需要 Apple Developer ID 才能过 Gatekeeper，Windows 需要代码签名证书才能过 SmartScreen。
+`.github/workflows/release.yml` 在推送 `v*` 标签时运行，构建四个目标 —— macOS arm64、macOS x64（在 arm64 runner 上交叉编译，免得为了最后一个 Intel 镜像排上几个小时）、Windows x64（NSIS + MSI）和 Linux x64（deb + AppImage + rpm）—— 并把各自的安装包附加到 GitHub Release。macOS 包在配好 Apple 凭据后会自动**签名 + 公证 + staple**（见下面「签名与公证」），没配就退回未签名版本；Windows 的 SmartScreen 需要另一张代码签名证书，目前没有。
 
 macOS 首次打开的正确姿势（新版系统的拦截弹窗里**只有「完成」和「移到废纸篓」**，没有「打开」）：
 
 1. 在「系统设置 → 隐私与安全性」里点「仍要打开」，macOS 15+ 还要求在该页面输入密码确认；
 2. 若仍被拦，执行 `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`；
 3. 实在不行绕开 LaunchServices：`open -a /Applications/AgentDeck.app`。
+
+## 签名与公证
+
+安装包是否签名，取决于仓库有没有配 Apple 凭据；工作流本身不用改。
+
+| 情况 | 结果 |
+| --- | --- |
+| 没有 secrets | 照旧产出未签名包，用户得点「仍要打开」或 `xattr -dr com.apple.quarantine` |
+| Apple secrets 齐全 | 构建时用 Developer ID 签名、`notarytool` 公证、把票据 staple 到 `.app` 和 `.dmg`，Gatekeeper 直接放行 |
+
+需要的 secrets（仓库 Settings → Secrets and variables → Actions）：
+
+| secret | 用途 |
+| --- | --- |
+| `APPLE_CERTIFICATE` | 导出的 `.p12` 的 base64：`openssl base64 -A -in DeveloperID.p12 -out cert-base64.txt` |
+| `APPLE_CERTIFICATE_PASSWORD` | 导出 p12 时设的密码 |
+| `APPLE_SIGNING_IDENTITY` | `security find-identity -v -p codesigning` 里的完整名字，例如 `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID` | 开发者账号邮箱 |
+| `APPLE_PASSWORD` | **App 专用密码**（appleid.apple.com 生成），不是登录密码 |
+| `APPLE_TEAM_ID` | 开发者账号 Membership 页面里的 Team ID |
+| `KEYCHAIN_PASSWORD` | 任意随机串，只给 CI 里的临时钥匙串用 |
+
+一次性准备（任意一台 Mac）：
+
+1. 加入 Apple Developer Program（个人 99 美元/年）。免费账号能签名但不能公证，Gatekeeper 仍然会拦，等于没解决。
+2. 钥匙串访问 → 证书助理 → 「从证书颁发机构请求证书」，存到磁盘；到 developer.apple.com 的 Certificates 里新建 **Developer ID Application**，上传 CSR，下载 `.cer` 并双击导入「登录」钥匙串。
+3. 在「我的证书」里展开这张证书，右键私钥 → 导出为 `.p12`，设一个密码。
+4. `openssl base64 -A -in DeveloperID.p12 -out cert-base64.txt`，把文件内容填进 `APPLE_CERTIFICATE`。
+5. `APPLE_PASSWORD` 用 App 专用密码，`APPLE_TEAM_ID` 在 Membership 详情里；`APPLE_SIGNING_IDENTITY` 直接抄 `security find-identity` 的输出。
+
+工作流里具体做了什么（`.github/workflows/release.yml`）：
+
+- `Import the Developer ID certificate`：把 p12 导入临时钥匙串并写 `MACOS_SIGNED=1`；`APPLE_CERTIFICATE` 为空时这一步直接跳过，后面的签名步骤也跟着跳过，所以 fork 照样能出包。
+- `Sign the sidecar`：用 hardened runtime + `src-tauri/Entitlements.plist`（`allow-jit`、`allow-unsigned-executable-memory`、`disable-library-validation`，Bun 运行时要求）签 `agentd-<triple>`。sidecar 是嵌套可执行文件，不先签，公证会直接报 *code object is not signed at all*。
+- 打包步骤把 `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` 传给 Tauri CLI，它会 `notarytool submit --wait` 公证、`xcrun stapler staple` 贴票（`.app` 与 `.dmg` 都做）。
+- `Verify the macOS signature`：`codesign --verify --deep --strict`（包括 `Contents/MacOS/agentd`）失败会让 job 变红；`spctl` 与 `stapler validate` 只打印告警，因为它们要访问 Apple CDN，网络抖动不该把构建判红。
+
+本地验收（拿到 DMG 后或自己 `tauri build`）：
+
+```bash
+codesign --verify --deep --strict --verbose=2 /Applications/AgentDeck.app
+codesign -dv --verbose=2 /Applications/AgentDeck.app        # 应出现 Authority=Developer ID Application
+spctl -a -vvv -t exec /Applications/AgentDeck.app            # 期望 accepted，且 source=Notarized Developer ID
+xcrun stapler validate /Applications/AgentDeck.app
+```
+
+配好 secrets 之后要**发一个新 tag**（工作流只在 `v*` tag 上跑），旧 tag 里的产物不会自动重签。
+
+Windows 的 SmartScreen 是另一套凭据（OV/EV 证书或 Azure Trusted Signing，Tauri 支持 `bundle.windows.certificateThumbprint` 或 `AZURE_*` 环境变量），这次没有接。
 
 ### 用 curl 安装
 
@@ -306,7 +355,7 @@ end
 ### 上官方 `homebrew/cask` 的完整清单
 
 1. 加入 Apple Developer Program，创建 **Developer ID Application** 证书。
-2. Tauri 构建时签名：在 `tauri.conf.json` 的 `bundle.macOS` 里配置 `signingIdentity`（或 CI 里用 `APPLE_CERTIFICATE` / `APPLE_SIGNING_IDENTITY`），并在 release workflow 里做 `notarytool submit --wait` + `xcrun stapler staple`。
+2. 按前面「签名与公证」配好 secrets，发一个带签名的新 tag（工作流会自动签名、公证、staple）。
 3. 验证：`spctl -a -vvv -t install AgentDeck.app` 返回 `accepted`，`codesign -dv --verbose=4` 显示 Developer ID。
 4. 仓库达到知名度门槛（或准备在 PR 里说明理由），把 DMG 的 `sha256`、`brew audit` 结果一起提交 PR。
 5. PR 合并后 `brew install --cask agentdeck` 即生效；后续 tag 需要同步 bump cask（可配 autobump，因 URL 版本化，Homebrew 会自动跟进）。
@@ -360,7 +409,7 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 
 `src-tauri/binaries/` 在 gitignore 里；`tauri build` 之前要先跑 `npm run daemon:build`（`externalBin` 项期待的是 `binaries/agentd-<triple>`）。也可以从别的平台交叉编译 sidecar，因为 Bun 能产出其他平台的二进制：`AGENTD_TARGET=x86_64-pc-windows-msvc npm run daemon:build`。
 
-签名与公证通过 `APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD` 和 `APPLE_TEAM_ID` 配置；`src-tauri/Entitlements.plist` 已经带了 Bun sidecar 需要的 JIT 权限。
+签名与公证通过 `APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD` 和 `APPLE_TEAM_ID` 配置（CI 里另有 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`KEYCHAIN_PASSWORD`，完整步骤见「签名与公证」）；`src-tauri/Entitlements.plist` 已经带了 Bun sidecar 需要的 JIT 权限。
 
 ## 探测到的执行器
 
@@ -404,4 +453,4 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 10. ~~基于 `session/request_permission` 的审批总线：窗口里的卡片，在第二条 socket 上回答，超时或关窗即拒绝。~~（仅 ACP Agent；CLI 后端仍需 `canUseTool`。）
 11. ~~Qoder/OpenCode 的 ACP 适配器（`initialize` → `session/new` → `session/prompt`，`session/update` 事件）。~~
 12. ~~设置面板：API Key 直连国内外任意 OpenAI / Anthropic 兼容模型，含自定义 Base URL 与自定义模型 id。~~
-13. 签名、公证、staple，发布 DMG 和 Homebrew cask。
+13. Homebrew cask。签名 / 公证 / staple 的工作流已经就绪（见「签名与公证」），配好 Apple 凭据并发一个新 tag 即可。

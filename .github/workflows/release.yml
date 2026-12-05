@@ -31,6 +31,14 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
+    # macOS signing and notarization read these. With the secrets missing, the
+    # import step below leaves MACOS_SIGNED unset and every signing step is
+    # skipped, so forks still get the old unsigned build.
+    env:
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
       - name: Linux system dependencies
@@ -58,6 +66,36 @@ jobs:
 
       - run: npm ci
 
+      # Import the Developer ID certificate into a throw-away keychain. The step
+      # is deliberately quiet when APPLE_CERTIFICATE is missing: the release
+      # should still build, just unsigned.
+      - name: Import the Developer ID certificate
+        if: matrix.os == 'macos-latest'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            echo "APPLE_CERTIFICATE is not set: building an unsigned macOS bundle."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/build.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+          # Keep the login keychain in the search list so `security` can still
+          # find other identities, and put ours first.
+          security list-keychains -d user -s "$keychain" "$(security default-keychain -d user | tr -d '\"')"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security find-identity -v -p codesigning "$keychain"
+          echo "MACOS_SIGNED=1" >> "$GITHUB_ENV"
+
       # tauri-action creates the release once per matrix job; it only writes the
       # body when it creates one, so every job can pass the same notes safely.
       - name: Read the release notes
@@ -81,6 +119,19 @@ jobs:
         env:
           AGENTD_TARGET: ${{ matrix.target }}
 
+      # Tauri signs the .app, but the Bun sidecar is a nested executable with its
+      # own Bun runtime: sign it first, with the JIT entitlements, or notarization
+      # rejects the bundle ("code object is not signed at all").
+      - name: Sign the sidecar
+        if: env.MACOS_SIGNED == '1'
+        run: |
+          codesign --force --options runtime --timestamp \
+            --entitlements src-tauri/Entitlements.plist \
+            --sign "$APPLE_SIGNING_IDENTITY" \
+            "src-tauri/binaries/agentd-${{ matrix.target }}"
+          codesign --verify --strict --verbose=2 \
+            "src-tauri/binaries/agentd-${{ matrix.target }}"
+
       - name: Build and attach to the release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -96,6 +147,26 @@ jobs:
           # a plain v1.2.3 is a normal release.
           prerelease: ${{ contains(github.ref_name, '-') }}
           args: --target ${{ matrix.target }}
+
+      # Signature problems are hard failures (they are deterministic). Gatekeeper
+      # and staple checks are printed but not fatal: spctl reaches Apple's CDN,
+      # and a flaky network should not turn a correctly signed build red.
+      - name: Verify the macOS signature
+        if: env.MACOS_SIGNED == '1'
+        run: |
+          app="$(ls -d src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app | head -1)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E 'Authority=|TeamIdentifier=|flags=' || true
+          # Nested executable: it must keep its own signature and entitlements.
+          codesign --verify --strict --verbose=2 "$app/Contents/MacOS/agentd"
+          codesign -d --entitlements :- "$app/Contents/MacOS/agentd" 2>/dev/null | grep -q 'allow-jit' \
+            || echo "WARNING: the sidecar has no allow-jit entitlement"
+          xcrun stapler validate "$app" || echo "WARNING: no stapled ticket on the .app"
+          for dmg in src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg; do
+            xcrun stapler validate "$dmg" || echo "WARNING: no stapled ticket on $dmg"
+            spctl -a -t open --context context:primary-signature -v "$dmg" \
+              || echo "WARNING: Gatekeeper did not accept $dmg (network or ticket issue)"
+          done
 
       - name: Keep the bundles as workflow artifacts
         uses: actions/upload-artifact@v4
