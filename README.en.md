@@ -21,6 +21,65 @@ The sidebar is a probe result, not a list: the installed CLIs with their real ve
 
 The `变更` tab runs `git status` / `git diff` in the sidecar's workspace: branch, ahead/behind, per-file additions and deletions, and a click-through colored patch.
 
+## Quick start
+
+Requirements: Node 22+, Bun 1.3+, Rust (stable, one-time `rustup`), and at least one local CLI (`claude` / `codex` / `cursor-agent`). Without one you can still use generic API-key providers.
+
+```bash
+git clone git@github.com:Luzhaotian/agentdeck.git
+cd agentdeck
+npm install
+npm run daemon:build   # compile the sidecar into src-tauri/binaries/agentd-<triple> (once; rerun after touching daemon/)
+npm run tauri dev      # build Rust and open the native window
+```
+
+When the window appears, the bottom-left corner shows `agentd 0.2.2` and the sidebar lists the executors it found; that means the sidecar is up. To inspect the sidecar on its own:
+
+```bash
+npm run daemon:dev     # runs the sidecar in the foreground and prints {"event":"listening","port":…,"token":…}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.2","db":true}
+```
+
+### Before starting, and when it looks stuck
+
+```bash
+pgrep -fl 'agentd-|tauri dev'          # leftovers from a previous run
+lsof -nP -iTCP:1420 -sTCP:LISTEN       # Vite's port (strictPort: it fails instead of moving)
+git status --porcelain                 # the git panel is only trustworthy on a known tree
+```
+
+`tauri dev` opens exactly one window. Launching a second instance is swallowed by the single-instance plugin (it raises the existing window) and never starts a second `agentd`.
+
+### What to do after editing
+
+| Changed | Action |
+| --- | --- |
+| `src/` (React UI) | Nothing; Vite hot-reloads. The occasional full reload is expected |
+| `daemon/` (sidecar) | `npm run daemon:build`, then **restart** `npm run tauri dev` — the window keeps the sidecar it was started with |
+| `src-tauri/` (Rust) | Nothing; `tauri dev` rebuilds and restarts the window itself |
+| `.github/`, `*.md`, `daemon/`, `src-tauri/` | Already in the Vite watcher's ignore list, so they cannot trigger a full reload (a reload aborts the in-flight turn) |
+
+### Environment overrides
+
+| Variable | Effect |
+| --- | --- |
+| `AGENTD_PORT` | Sidecar port; `0` (random) by default, and `tauri dev` allocates one anyway |
+| `AGENTD_DB` | Database path; defaults to `~/Library/Application Support/AgentDeck/agentdeck.db` on macOS |
+| `AGENTD_TOKEN` | Fixed token instead of a random one (handy for curl) |
+| `AGENTD_WORKSPACE` | Workspace root instead of the nearest directory holding `package.json` |
+| `AGENTD_BIN_OPENCODE` / `AGENTD_BIN_QODER` | Point an executor at a different binary (used to demo ACP with `scripts/mock-acp`) |
+
+```bash
+# Try the approval card without installing OpenCode:
+AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp npm run tauri dev
+```
+
+### Checks
+
+```bash
+npm run check          # tsc --noEmit + vite build + daemon typecheck
+npm run acp:selfcheck  # real ACP client against scripts/mock-acp: initialize/session/prompt/approval/cancel
+```
 ## Stack
 
 - **Shell**: Tauri 2 (Rust) — native macOS vibrancy (`NSVisualEffectMaterial::UnderWindowBackground`) and Windows Mica/Acrylic, falling back to the plain glass CSS on Linux

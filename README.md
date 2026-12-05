@@ -21,6 +21,65 @@
 
 `变更` 标签会在 sidecar 的工作区里执行 `git status` / `git diff`：当前分支、领先/落后提交数、逐文件的增删行数，点开一个文件就能看到带颜色的统一 patch。
 
+## 快速启动
+
+前置：Node 22+、Bun 1.3+、Rust（stable，`rustup` 装一次即可）、以及至少一个本地 CLI（`claude` / `codex` / `cursor-agent`，没有也能用 API Key 直连）。
+
+```bash
+git clone git@github.com:Luzhaotian/agentdeck.git
+cd agentdeck
+npm install
+npm run daemon:build   # 编译 sidecar 到 src-tauri/binaries/agentd-<triple>，只需一次（改了 daemon/ 要重跑）
+npm run tauri dev      # 编译 Rust 并打开原生窗口
+```
+
+窗口出现后左下角显示 `agentd 0.2.2`、侧栏列出发掘到的执行器，就说明 sidecar 起来了。想确认 sidecar 本身，也可以单独看它：
+
+```bash
+npm run daemon:dev     # 前台跑 sidecar，打印 {"event":"listening","port":…,"token":…}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.2","db":true}
+```
+
+### 启动前 / 卡住时检查
+
+```bash
+pgrep -fl 'agentd-|tauri dev'          # 有没有上一轮没退干净的进程
+lsof -nP -iTCP:1420 -sTCP:LISTEN       # Vite 的端口是否被占（strictPort，占了会直接失败）
+git status --porcelain                 # 工作区干净时的 git 面板才是可信的
+```
+
+`tauri dev` 只在一块屏幕上开一个窗口；再启动第二个实例会被单实例插件吞掉（只把已有窗口提到前台），不会起第二个 `agentd`。
+
+### 改了哪里要做什么
+
+| 改动的目录 | 需要的动作 |
+| --- | --- |
+| `src/`（React 界面） | 什么都不用做，Vite 热更；偶尔整页重载属正常 |
+| `daemon/`（sidecar） | `npm run daemon:build`，然后**重启** `npm run tauri dev`（窗口不会自动换 sidecar） |
+| `src-tauri/`（Rust） | 什么都不用做，`tauri dev` 会自己重编译并重启窗口 |
+| `.github/`、`*.md`、`daemon/`、`src-tauri/` | 已在 Vite watcher 的忽略列表里，改它们不会触发整页重载（重载会打断进行中的回合） |
+
+### 可覆盖的环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| `AGENTD_PORT` | sidecar 监听端口，默认 `0`（随机）；`tauri dev` 会自己分配 |
+| `AGENTD_DB` | 数据库路径，默认 macOS `~/Library/Application Support/AgentDeck/agentdeck.db` |
+| `AGENTD_TOKEN` | 覆盖随机 token（手动 curl 时方便） |
+| `AGENTD_WORKSPACE` | 覆盖工作区根目录，默认从当前目录向上找 `package.json` |
+| `AGENTD_BIN_OPENCODE` / `AGENTD_BIN_QODER` | 把某个执行器指向别的可执行文件（用 `scripts/mock-acp` 演示 ACP 时用） |
+
+```bash
+# 例：用 mock ACP Agent 试审批卡片，不依赖真装 OpenCode
+AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp npm run tauri dev
+```
+
+### 校验与测试
+
+```bash
+npm run check          # tsc --noEmit + vite build + daemon 的类型检查
+npm run acp:selfcheck  # 真 ACP 客户端 vs scripts/mock-acp，验证 initialize/session/prompt/审批/取消
+```
 ## 技术栈
 
 - **外壳**：Tauri 2（Rust）—— macOS 原生 vibrancy（`NSVisualEffectMaterial::UnderWindowBackground`），Windows 用 Mica / Acrylic，Linux 回退到纯 CSS 玻璃拟态
