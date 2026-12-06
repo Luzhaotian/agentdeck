@@ -474,6 +474,11 @@ cask "agentdeck" do
 
   app "AgentDeck.app"
 
+  caveats <<~EOS
+    This build is not signed or notarized. If macOS says AgentDeck is damaged:
+      xattr -dr com.apple.quarantine #{appdir}/AgentDeck.app
+  EOS
+
   zap trash: [
     "~/Library/Application Support/AgentDeck",
     "~/Library/Caches/dev.agentdeck.app",
@@ -489,7 +494,7 @@ Notes:
 - `arch arm: "aarch64", intel: "x64"` is what turns one cask into the two DMG filenames. Do **not** use `version :latest` + `sha256 :no_check`; a personal tap should keep checksums, and the official tap does not exempt unsigned builds.
 - Both `sha256` values come from [scripts/update-cask.mjs](scripts/update-cask.mjs), which reads the `digest` field GitHub reports for each uploaded asset — no 40 MB download.
 - `app "AgentDeck.app"` is the only artifact stanza needed. `zap trash` covers the database plus caches, preferences and WebKit data.
-- The build is not notarized, so the install docs spell out `xattr -dr com.apple.quarantine` instead of a `caveats` block (Homebrew only prints caveats in some paths, easy to miss). Delete the note once signing lands.
+- The build is not notarized, so the cask carries a `caveats` block: `brew install` prints the `xattr -dr com.apple.quarantine` hint, and the README repeats it. Delete the block once signing lands.
 - **The cask is bumped on release**: the `cask` job at the end of `release.yml` runs only when `TAP_TOKEN` (a fine-grained token that can push the tap) exists — it clones the tap, runs `scripts/update-cask.mjs "${GITHUB_REF_NAME}"` and commits only if something changed. Without the token the job prints one line and exits, so forks stay green. To do it by hand: `node scripts/update-cask.mjs v0.2.4 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`.
 - Test locally before submitting: `brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`.
 

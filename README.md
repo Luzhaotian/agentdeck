@@ -476,6 +476,11 @@ cask "agentdeck" do
 
   app "AgentDeck.app"
 
+  caveats <<~EOS
+    This build is not signed or notarized. If macOS says AgentDeck is damaged:
+      xattr -dr com.apple.quarantine #{appdir}/AgentDeck.app
+  EOS
+
   zap trash: [
     "~/Library/Application Support/AgentDeck",
     "~/Library/Caches/dev.agentdeck.app",
@@ -491,7 +496,7 @@ end
 - `arch arm: "aarch64", intel: "x64"` 让同一个 cask 拼出两个 DMG 的文件名；**不要**用 `version :latest` + `sha256 :no_check`，官方 tap 对未签名包不做例外，自建 tap 也应保留校验。
 - `sha256` 两个值由 [scripts/update-cask.mjs](scripts/update-cask.mjs) 从 GitHub Releases API 里直接读 `digest`（`sha256:…`），不需要下载 40+ MB 的 DMG。
 - `app "AgentDeck.app"` 是唯一需要的 artifact stanza；`zap trash` 覆盖数据库、钥匙串之外的缓存、偏好、WebKit 数据。
-- 还没公证，所以 README 里显式写了 `xattr -dr com.apple.quarantine`，没有用 `caveats` 块（Homebrew 只对少数情况打印 caveats，藏在 `brew info` 里容易被忽略）。等签名公证完成后这一步就能删。
+- 还没公证，所以 cask 里带一段 `caveats`，`brew install` 结束时会直接打印 `xattr -dr com.apple.quarantine` 的处理办法；README 里也写了一遍。等签名公证完成后删掉这段。
 - **发版自动同步 cask**：`release.yml` 末尾有一个 `cask` job，只有配了 `TAP_TOKEN`（能推 tap 仓库的 fine-grained token）才会跑 —— clone tap、跑 `scripts/update-cask.mjs "${GITHUB_REF_NAME}"`、有 diff 才 commit+push。没配 token 时整个 job 打印一行然后退出，fork 不会红。手动补跑：`node scripts/update-cask.mjs v0.2.4 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`。
 - 官方提交前自测：`brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`。
 

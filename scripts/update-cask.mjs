@@ -67,6 +67,11 @@ const cask = `cask "agentdeck" do
 
   app "AgentDeck.app"
 
+  caveats <<~EOS
+    This build is not signed or notarized. If macOS says AgentDeck is damaged:
+      xattr -dr com.apple.quarantine #{appdir}/AgentDeck.app
+  EOS
+
   zap trash: [
     "~/Library/Application Support/AgentDeck",
     "~/Library/Caches/dev.agentdeck.app",
