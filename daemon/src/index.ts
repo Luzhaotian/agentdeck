@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 
 import { AcpClient } from "./acp";
 import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
+import { describeCall, runPermissionMcp, TOOL_NAME as PERMISSION_TOOL } from "./permission-mcp";
 import { Orchestrator, parsePlan, type AgentRef, type PlanItem, type Task } from "./orchestrator";
 import { secretDelete, secretGet, secretSet } from "./secrets";
 import { runCliTurn } from "./turns";
@@ -16,6 +17,15 @@ import {
   type ProviderConfig,
   type Settings,
 } from "./providers";
+
+// Claude Code starts this binary again as an MCP server whenever a turn asks
+// for per-request approvals (`--permission-prompt-tool`), so that mode has to
+// exit before any of the daemon's side effects run: no database, no lock file,
+// no port. It speaks JSON-RPC over stdio and talks back over loopback HTTP.
+if (process.argv.includes("--mcp-permission")) {
+  await runPermissionMcp();
+  process.exit(0);
+}
 
 /** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
 const VERSION = "0.2.3";
@@ -47,6 +57,14 @@ type PendingPermission = {
  */
 const pendingPermissions = new Map<number, PendingPermission>();
 let permissionSeq = 0;
+
+/**
+ * The socket that owns each session's current turn. A CLI turn that asks for
+ * approval reaches the daemon over loopback HTTP (from the MCP server Claude
+ * Code spawned) and knows only the session id, so the request is pushed onto
+ * the socket that can actually draw a card.
+ */
+const sessionSockets = new Map<string, Bun.ServerWebSocket<SocketData>>();
 
 /** Answers every outstanding request owned by this socket with "refused". */
 function refusePending(ws: Bun.ServerWebSocket<SocketData>) {
@@ -81,6 +99,57 @@ function settlePermission(id: number, optionId: string | null, session?: string)
   pendingPermissions.delete(id);
   target.resolve(optionId ? String(optionId) : null);
   return true;
+}
+
+/**
+ * Blocks the calling tool-call until the window answers, then returns the
+ * decision object `--permission-prompt-tool` expects. A turn that nobody
+ * answers is refused rather than left hanging.
+ */
+async function handlePermissionRequest(request: Request): Promise<Response> {
+  let body: { session?: string; tool?: string; input?: unknown } = {};
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return Response.json({ behavior: "deny", message: "审批请求格式不对，这一条按拒绝处理。" });
+  }
+  const session = String(body.session ?? "");
+  const ws = session ? sessionSockets.get(session) : undefined;
+  const title = describeCall(
+    String(body.tool ?? "工具"),
+    (body.input ?? {}) as Record<string, unknown>,
+  );
+  if (!ws) {
+    return Response.json({
+      behavior: "deny",
+      message: "AgentDeck 没有连接到这个会话，这一条按拒绝处理。",
+    });
+  }
+
+  const id = ++permissionSeq;
+  const answer = await new Promise<string | null>((resolve) => {
+    const settle = (optionId: string | null) => {
+      clearTimeout(timer);
+      pendingPermissions.delete(id);
+      resolve(optionId);
+    };
+    const timer = setTimeout(() => settle(null), 180_000);
+    pendingPermissions.set(id, { socket: ws, session, resolve: settle });
+    send(ws, {
+      type: "permission",
+      id,
+      session,
+      title,
+      kind: "cli",
+      options: [
+        { optionId: "allow", name: "允许这一条", kind: "allow_once" },
+        { optionId: "deny", name: "拒绝", kind: "reject_once" },
+      ],
+    });
+  });
+
+  if (answer === "allow") return Response.json({ behavior: "allow" });
+  return Response.json({ behavior: "deny", message: "用户在 AgentDeck 里拒绝了这一步。" });
 }
 
 type PromptPayload = {
@@ -433,7 +502,54 @@ type SessionPayload = PromptPayload & {
   branch?: string;
 };
 
-function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; label: string } {
+/**
+ * How to start this same program again. In a release that is the compiled
+ * sidecar; under `bun daemon/src/index.ts` the interpreter needs the script
+ * path spelled out, or the child would just start a second daemon.
+ */
+function mcpSelfCommand(): string[] {
+  const main = Bun.main;
+  if (main && main.endsWith(".ts") && main !== process.execPath) return [process.execPath, main];
+  return [process.execPath];
+}
+
+/**
+ * Writes the throw-away MCP config Claude Code needs for one turn: it starts
+ * our binary with --mcp-permission, and that server reaches back here with the
+ * session id, the loopback port and the per-launch token.
+ */
+function writeMcpConfig(session: string): string | null {
+  try {
+    const dir = join(appDataDir(), "mcp");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${session || "turn"}-${Date.now().toString(36)}.json`);
+    const [command, ...args] = mcpSelfCommand();
+    const config = {
+      mcpServers: {
+        agentdeck: {
+          command,
+          args: [...args, "--mcp-permission"],
+          env: {
+            AGENTD_PERM_URL: `http://127.0.0.1:${server.port}`,
+            AGENTD_PERM_TOKEN: token,
+            AGENTD_PERM_SESSION: session,
+          },
+        },
+      },
+    };
+    writeFileSync(path, JSON.stringify(config, null, 2), { mode: 0o600 });
+    return path;
+  } catch {
+    return null;
+  }
+}
+
+function buildCommand(
+  payload: PromptPayload,
+  cwd: string,
+  /** MCP config that gives this turn a permission prompt channel. */
+  permissionConfig?: string | null,
+): { args: string[]; label: string } {
   const agent = (payload.agent ?? "claude").toLowerCase();
   const text = String(payload.text ?? "");
   const model = payload.model?.trim();
@@ -452,8 +568,26 @@ function buildCommand(payload: PromptPayload, cwd: string): { args: string[]; la
     // always allowed (acceptEdits), but Bash, git and test runs are still
     // refused in that mode, so the deck exposes an explicit opt-in that
     // bypasses the prompt entirely for the turns the user asked for.
-    if (payload.autoApprove) args.push("--dangerously-skip-permissions");
-    else args.push("--permission-mode", "acceptEdits");
+    if (payload.autoApprove) {
+      args.push("--dangerously-skip-permissions");
+    } else if (permissionConfig) {
+      // `default` is the only mode that actually asks: 2.1.74 lets acceptEdits
+      // run Bash and git on its own, which would skip every card. With the MCP
+      // prompt tool in place, anything that needs a decision parks on the
+      // window instead of being refused or silently allowed.
+      args.push(
+        "--permission-mode",
+        "default",
+        "--mcp-config",
+        permissionConfig,
+        "--permission-prompt-tool",
+        `mcp__agentdeck__${PERMISSION_TOOL}`,
+      );
+    } else {
+      // No prompt channel (config write failed): keep the old safe default
+      // rather than blocking a turn nobody can answer.
+      args.push("--permission-mode", "acceptEdits");
+    }
     if (model) args.push("--model", model);
     return { args, label: "Claude Code" };
   }
@@ -1069,6 +1203,10 @@ const server = Bun.serve<SocketData>({
       return new Response("unauthorized", { status: 401 });
     }
 
+    if (url.pathname === "/permission" && request.method === "POST") {
+      return handlePermissionRequest(request);
+    }
+
     if (url.pathname === "/state") {
       return Response.json({ snapshot: loadSnapshot() });
     }
@@ -1107,8 +1245,12 @@ const server = Bun.serve<SocketData>({
       }
 
       // Every connection belongs to one UI session; remember it so a permission
-      // reply can be matched to the parked turn even if ids restart.
-      if (payload.session) ws.data.owner = String(payload.session);
+      // reply can be matched to the parked turn even if ids restart, and so a
+      // CLI turn's MCP prompt tool can find the socket to draw a card on.
+      if (payload.session) {
+        ws.data.owner = String(payload.session);
+        sessionSockets.set(ws.data.owner, ws);
+      }
 
       if (payload.type === "ping") {
         send(ws, { type: "pong", at: Date.now() });
@@ -1545,9 +1687,17 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
+      // A CLI turn only gets a mid-flight approval channel when approvals are
+      // not already bypassed; the MCP server above needs this socket to be
+      // reachable by session id.
+      const wantsPromptTool =
+        ["claude", "claude-code"].includes((payload.agent ?? "claude").toLowerCase()) &&
+        !payload.autoApprove;
+      const permissionConfig = wantsPromptTool ? writeMcpConfig(ws.data.owner ?? "") : null;
+
       let command: { args: string[]; label: string };
       try {
-        command = buildCommand(payload, cwd);
+        command = buildCommand(payload, cwd, permissionConfig);
       } catch (error) {
         send(ws, {
           type: "error",
@@ -1687,10 +1837,15 @@ const server = Bun.serve<SocketData>({
         }
       } finally {
         if (ws.data.child === proc) ws.data.child = undefined;
+        // The config only carries a one-launch token; it is dead weight now.
+        if (permissionConfig) rmSync(permissionConfig, { force: true });
       }
     },
     close(ws) {
       taskListeners.delete(ws);
+      if (ws.data.owner && sessionSockets.get(ws.data.owner) === ws) {
+        sessionSockets.delete(ws.data.owner);
+      }
       refusePending(ws);
       ws.data.child?.kill();
       ws.data.child = undefined;

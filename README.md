@@ -7,13 +7,17 @@
 
 给编码 Agent 用的指挥台：一个窗口里同时驱动 Claude Code、Codex、Cursor Agent、Qoder 和 OpenCode，随时切换模型，并且每一处改动都先看 diff 再落地。支持 **macOS、Windows 和 Linux**。
 
-> 状态：早期原型，但核心链路是真的。Prompt 从真实的 CLI Agent（Claude Code）经 Bun sidecar 流式回到界面；会话与消息持久化在 SQLite 里；停止按钮会真的杀掉子进程；一个会话可以把另一个 Agent 的历史作为交接摘要带进来；`变更` 面板读的是 git 的真实工作区；任何会话都可以跑在自己的 git worktree 里，分支是 `agentdeck/run-*`。ACP Agent 的审批请求会变成一张卡片，在一轮执行途中就能回答；Qoder 与 OpenCode 的 ACP 适配器已经接入；CLI 后端仍然只有单一的「自动批准」开关。
+> 状态：早期原型，但核心链路是真的。Prompt 从真实的 CLI Agent（Claude Code）经 Bun sidecar 流式回到界面；会话与消息持久化在 SQLite 里；停止按钮会真的杀掉子进程；一个会话可以把另一个 Agent 的历史作为交接摘要带进来；`变更` 面板读的是 git 的真实工作区；任何会话都可以跑在自己的 git worktree 里，分支是 `agentdeck/run-*`。审批请求会变成一张卡片，在一轮执行途中就能回答 —— ACP Agent（Qoder / OpenCode）和 Claude Code CLI 都是如此；还有一枚全局「自动批准」开关用于无人值守。Codex 与 Cursor Agent 仍是整体策略。
 
 ## 截图
 
 ![按本机实际安装的执行器分组的会话](docs/session.png)
 
 侧栏是探测结果，不是写死的列表：已安装的 CLI 会显示真实版本号；装了但没登录的 CLI 会挂一个黄色 **未登录** 标记，并且 `+` 被禁用；其余显示为灰色的「未检测到」。底部显示当前主机和探测到的执行器数量。
+
+![Claude Code 请求执行命令时的审批卡片](docs/approval.png)
+
+Claude Code 想要跑一条命令时不会直接执行，也不会被静默拒绝：它先弹出一张卡片，你点「允许这一条」命令才真正执行，「拒绝」则让模型知道这一步被否了。
 
 ![任务看板：目标拆成任务后各自在自己的工作树里跑](docs/tasks.png)
 
@@ -192,7 +196,7 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - **还没做**：ACP 的 `session/load`（目前每个任务都是新会话）。
 ## 审批
 
-这里有两种不同的情况，而只有其中一种能在执行途中回答。
+ACP Agent 和 Claude Code CLI 都能在一轮执行途中弹出一张卡片，等你回答再继续。Codex 与 Cursor Agent 目前还只有输入框里的全局开关。
 
 ### ACP Agent：真正按请求的审批
 
@@ -207,16 +211,27 @@ ACP Agent 会在执行途中发 `session/request_permission`，这是一对请�
 - 打开「自动批准」时卡片不会出现：守护进程自己挑第一个 `allow_*` 选项。
 - 两个方向都用 mock agent 验证过：允许 → `✓ 已允许：运行 ls -l` … `done(end_turn)`；拒绝 → `⚠️ 已拒绝：运行 ls -l` … `done(refusal)`（`scripts/approval-probe.ts`）。
 
-### CLI 后端：只有一个显式开关
+### Claude Code CLI：把权限提示变成一个 MCP 工具
 
-`claude -p` 没有在执行途中回答权限请求的通道，所以一轮跑起来时没有东西可点。输入框因此只有一个显式开关：
+`claude --help` 里看不到，但 2.1.74 有一个隐藏的 `--permission-prompt-tool <tool>`（只在 `--print` 下生效）：它让 CLI 在需要工具权限时，先调用指定的 MCP 工具，把决定权交给外部。每轮开始前守护进程写一份配置到 `~/Library/Application Support/AgentDeck/mcp/<session>-<ts>.json`（0600），里面是让**本项目自己**以 `--mcp-permission` 启动的 stdio MCP server；CLI 于是先调 `mcp__agentdeck__approval`，参数是 `{tool_name, input}`。
 
-- **关（默认）。** CLI 以 `--permission-mode acceptEdits` 运行。文件编辑（`Write` / `Edit` 工具）和只读 Bash（`git log`、`git status`）放行；任何会修改状态的命令（`git add`、`git commit`、`touch`）都会被拒绝，Agent 只能告诉用户「提交操作被权限系统拦截了 … 需要你手动批准才能执行」。这是实测出来的，不是假设。
-- **开（自动批准）。** 本次应用运行期间的每一轮都会带上 `--dangerously-skip-permissions`，于是 Bash、git 和测试都能真正执行。已端到端验证：打开开关后，一轮请求 `touch autoapprove-ok.txt && ls -l autoapprove-ok.txt` 返回了真实的 `ls` 输出（`-rw-r--r--@ 1 luzhaotian staff 0 Dec 3 22:46 autoapprove-ok.txt`），文件也确实存在于磁盘上。
+这个 server 把请求 POST 到守护进程的 `/permission`，守护进程复用 ACP 那套 `pendingPermissions`，发一个 `kind: "cli"` 的 `permission` 事件；卡片上的按钮是「允许这一条 / 拒绝」。答案回来后再作为 JSON 文本交回 CLI，它才真正执行或放弃。整条链是：卡片 → 另一条短连接上的 `permission-reply` → HTTP → MCP 工具的返回值 → CLI 继续。
 
-这个开关是刻意不持久化的：每次新启动都会回到「只允许编辑」，因为它是唯一一个让 Agent 可以执行任意命令的设置，不应该被上一个窗口静默继承。对 ACP Agent 来说，它还兼任「对所有权限请求都回答允许」，所以卡片只在开关关闭时出现。
+两条只能靠读二进制才能知道的约束，踩过才知道：
 
-目前还缺的是给 CLI Agent 同样的卡片：这需要 Agent SDK 的 `canUseTool`（或 Codex 里类似的钩子）把执行途中的决定交还给我们。
+- **允许必须带 `updatedInput`。** CLI 的 zod schema 里 `updatedInput` 不是 optional，只回 `{"behavior":"allow"}` 会被判 `Invalid input`，模型会以为被系统拒绝。所以允许时把原始 `input` 原样回传；拒绝时必须带 `message`。
+- **必须用 `--permission-mode default`。** 2.1.74 的 `acceptEdits` 会自己放行 Bash（实测 `claude -p 'touch accept-edits.txt && ls' --permission-mode acceptEdits` 直接执行），那样卡片永远不会出现。只有在写不出 MCP 配置时，才退回 `acceptEdits`。
+
+已用真 claude 端到端验证：`[card] Bash：touch e2e-allow.txt && ls` → 允许 → 命令真的执行，模型回贴 `ls` 输出且文件存在于磁盘；拒绝 → 模型回「看起来你在 AgentDeck 中拒绝了这条命令」，文件没有生成。每轮结束会删掉那份 MCP 配置。
+
+### 显式的「自动批准」开关
+
+输入框里还有一个全局开关，语义是「别问了，都放行」：
+
+- **开（自动批准）。** 本次应用运行期间的每一轮都会带上 `--dangerously-skip-permissions`，Bash、git 和测试都能直接执行，卡片不再出现（ACP Agent 的权限请求也由守护进程自己挑第一个 `allow_*` 选项）。已端到端验证：打开开关后，一轮请求 `touch autoapprove-ok.txt && ls -l autoapprove-ok.txt` 返回了真实的 `ls` 输出，文件也确实存在于磁盘上。
+- **关（默认）。** Claude Code 走上面的卡片。Codex（`codex exec`）与 Cursor Agent（`cursor-agent -p`）没有这条回传通道，这个开关对它们也不起作用：它们按自己的非交互默认策略跑，要精确控制权限请在终端里执行。
+
+这个开关是刻意不持久化的：每次新启动都会回到关闭，因为它是唯一一个让 Agent 可以执行任意命令的设置，不应该被上一个窗口静默继承。
 
 ## ACP Agent（Qoder / OpenCode）
 
@@ -231,7 +246,7 @@ session/request_permission <- answered by the window (a card) or by 自动批准
 session/cancel        -> stop the turn
 ```
 
-因为 `session/request_permission` 是一对真正的请求/响应，ACP Agent 是第一个能让审批决定在执行途中真正传回 CLI 的地方：请求会变成窗口里的卡片（见 [审批](#user-content-审批)），而打开「自动批准」时则由守护进程自己回答。
+因为 `session/request_permission` 是一对真正的请求/响应，审批决定能在执行途中真正传回 ACP Agent：请求会变成窗口里的卡片（见 [审批](#user-content-审批)），而打开「自动批准」时则由守护进程自己回答。Claude Code 通过它的 MCP 审批工具达到同样的效果。
 
 守护进程处理一轮时，总是新起一个 Agent 进程和一次新的 `session/new`，然后把组装好的 prompt（会话记录 + 交接 + 当前输入）一次发过去。这样行为与 CLI 适配器保持一致，代价是暂时还没有复用 Agent 自己的会话记忆；`session/load` 是后续工作。
 
@@ -548,7 +563,7 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 
 | UI 里的 Agent | sidecar 命令 | 备注 |
 | --- | --- | --- |
-| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode acceptEdits`（打开自动批准时换成 `--dangerously-skip-permissions`） | 端到端可用；流式输出增量，并通过 `meta` 回报真实模型 |
+| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode default --mcp-config <每轮配置> --permission-prompt-tool mcp__agentdeck__approval`（打开自动批准时换成 `--dangerously-skip-permissions`） | 端到端可用；流式输出增量，通过 `meta` 回报真实模型，权限请求会变成卡片 |
 | Cursor Agent | `cursor-agent -p <text> --output-format stream-json --stream-partial-output --workspace <cwd>` | 适配器已实现；这个账号目前报「No models available」 |
 | Codex | `codex exec --json --skip-git-repo-check <text>` | 适配器解析 `item.completed` / `agent_message`；本机装了但这个 CLI 未登录，所以界面标记为未登录，一轮请求会返回 401 提示 |
 | Qoder | `qoderclicn --acp`（基于 stdio 的 ACP） | 真实 ACP 客户端：握手、流式 `session/update` 分片，权限请求由「自动批准」开关回答 |
@@ -571,7 +586,8 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 7. ~~跨平台构建：Windows 和 Linux sidecar、CI 矩阵，以及四个目标的发布产物。~~
 8. ~~每个会话独立的 git worktree 加干净工作区保护，建在仓库外面以免开发工具导致窗口重载。~~
 9. ~~可选的「自动批准」开关，让 Agent 真正能跑 Bash/git/测试；每次启动默认关闭。~~
-10. ~~基于 `session/request_permission` 的审批总线：窗口里的卡片，在第二条 socket 上回答，超时或关窗即拒绝。~~（仅 ACP Agent；CLI 后端仍需 `canUseTool`。）
+10. ~~基于 `session/request_permission` 的审批总线：窗口里的卡片，在第二条 socket 上回答，超时或关窗即拒绝。~~
+11. ~~Claude Code 的逐条审批：用隐藏的 `--permission-prompt-tool` 把权限提示变成一个 MCP 工具，答案从窗口回到 CLI。~~（Codex 与 Cursor Agent 仍没有回传通道。）
 11. ~~Qoder/OpenCode 的 ACP 适配器（`initialize` → `session/new` → `session/prompt`，`session/update` 事件）。~~
 12. ~~设置面板：API Key 直连国内外任意 OpenAI / Anthropic 兼容模型，含自定义 Base URL 与自定义模型 id。~~
 13. ~~任务编排：目标 → 规划器拆任务 → 队列按可用性分配到各执行器，每任务独立 worktree，可取消、可持久化。~~（协议已通，界面待接。）

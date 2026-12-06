@@ -7,13 +7,17 @@
 
 A command deck for coding agents — one window to run Claude Code, Codex, Cursor Agent, Qoder and OpenCode, switch models mid-conversation, and review every change before it lands. Runs on **macOS, Windows and Linux**.
 
-> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, the `变更` tab reads the real working tree from git, and any session can run in its own git worktree on an `agentdeck/run-*` branch. Approval requests from ACP agents become a card you answer mid-turn, the ACP adapters for Qoder and OpenCode are in, and the CLI backends still run behind a single 自动批准 switch.
+> Status: early prototype, but the core loop is real. Prompts stream from a live CLI agent (Claude Code) through the Bun sidecar, sessions and messages persist in SQLite, stops actually kill the child process, one conversation can pull in another agent's history as a handoff summary, the `变更` tab reads the real working tree from git, and any session can run in its own git worktree on an `agentdeck/run-*` branch. Approval requests become a card you answer mid-turn — for ACP agents (Qoder / OpenCode) and for the Claude Code CLI alike — and a global 自动批准 switch covers unattended runs. Codex and Cursor Agent still run on their own all-or-nothing policy.
 
 ## Screenshots
 
 ![Sessions grouped by the executors actually installed on this machine](docs/session.png)
 
 The sidebar is a probe result, not a list: the installed CLIs with their real versions, a yellow **未登录** badge plus a disabled `+` for a CLI that is installed but logged out, and a greyed "未检测到" row for the rest. The footer shows the live host and the number of detected executors.
+
+![The approval card Claude Code raises before it runs a command](docs/approval.png)
+
+When Claude Code wants to run a command it neither runs it straight away nor gets silently refused: a card appears first, 允许这一条 lets it run, and 拒绝 tells the model the step was declined.
 
 ![The task board: a goal split into tasks, each in its own worktree](docs/tasks.png)
 
@@ -178,7 +182,7 @@ A session can be pinched off into its own git worktree so a risky turn never tou
 
 ## Approvals
 
-There are two different situations, and only one of them can be answered while a turn is running.
+ACP agents and the Claude Code CLI both raise a card in the middle of a turn and wait for your answer. Codex and Cursor Agent still only have the global switch in the composer.
 
 ### ACP agents: a real per-request approval
 
@@ -193,16 +197,27 @@ Details that are not obvious from the outside:
 - With 自动批准 on, the card never appears: the daemon picks the first `allow_*` option itself.
 - Verified against the mock agent both ways: allow → `✓ 已允许：运行 ls -l` … `done(end_turn)`; refuse → `⚠️ 已拒绝：运行 ls -l` … `done(refusal)` (`scripts/approval-probe.ts`).
 
-### CLI backends: one explicit switch
+### Claude Code CLI: a permission prompt turned into an MCP tool
 
-`claude -p` has no channel to answer a permission request mid-turn, so there is nothing to click while a turn is running. The composer therefore has one explicit switch instead:
+You will not find it in `claude --help`, but 2.1.74 has a hidden `--permission-prompt-tool <tool>` (only effective with `--print`): when the CLI needs tool permission it calls that MCP tool first and lets an outside party decide. Before each turn the daemon writes a config to `~/Library/Application Support/AgentDeck/mcp/<session>-<ts>.json` (0600) that points at *this project's own* stdio MCP server, started with `--mcp-permission`; the CLI then calls `mcp__agentdeck__approval` with `{tool_name, input}`.
 
-- **Off (default).** The CLI runs with `--permission-mode acceptEdits`. File edits (the `Write` / `Edit` tools) and read-only Bash (`git log`, `git status`) go through; any mutating command (`git add`, `git commit`, `touch`) is denied, and the agent can only tell the user "提交操作被权限系统拦截了 … 需要你手动批准才能执行". That was measured, not assumed.
-- **On (自动批准).** The CLI gets `--dangerously-skip-permissions` for every turn of this app run, so Bash, git and tests actually run. Verified end to end: with the switch on, a turn asking for `touch autoapprove-ok.txt && ls -l autoapprove-ok.txt` returned the real `ls` line (`-rw-r--r--@ 1 luzhaotian staff 0 Dec 3 22:46 autoapprove-ok.txt`) and the file existed on disk.
+That server POSTs the request to the daemon's `/permission`, which reuses the same `pendingPermissions` map as ACP and emits a `permission` event with `kind: "cli"`; the card offers 允许这一条 / 拒绝. The answer travels back as JSON to the CLI, which then runs the tool or gives up. The full chain is: card → `permission-reply` on the second socket → HTTP → the MCP tool's return value → the CLI continues.
 
-The switch is deliberately not persisted: a fresh launch is always back to edits-only, because this is the one setting that lets an agent run arbitrary commands, and it should never be inherited silently from a previous window. For ACP agents it doubles as "answer every permission request with allow", which is why the card only shows up when the switch is off.
+Two constraints that only showed up by reading the binary:
 
-What is still missing is the same card for the CLI agents: it needs `canUseTool` from the Agent SDK (or a similar hook in Codex) to hand a mid-turn decision back to us.
+- **Allow must carry `updatedInput`.** In the CLI's zod schema `updatedInput` is not optional, so `{"behavior":"allow"}` alone is rejected as `Invalid input` and the model concludes it was refused by the system. Allow therefore echoes the original `input`; deny must carry a `message`.
+- **`--permission-mode default` is required.** 2.1.74's `acceptEdits` lets Bash through on its own (measured: `claude -p 'touch accept-edits.txt && ls' --permission-mode acceptEdits` executes it), so the card would never appear. `acceptEdits` is only the fallback when the MCP config cannot be written.
+
+Verified end to end against the real CLI: `[card] Bash：touch e2e-allow.txt && ls` → allow → the command really ran, the model pasted the `ls` output and the file existed on disk; deny → the model replied 「看起来你在 AgentDeck 中拒绝了这条命令」 and the file was never created. The MCP config is deleted when the turn ends.
+
+### The explicit 自动批准 switch
+
+The composer still has a global switch that means "stop asking, let it all through":
+
+- **On (自动批准).** Every turn of this app run gets `--dangerously-skip-permissions`, so Bash, git and tests run directly and no card appears (ACP permission requests are also answered by the daemon, which picks the first `allow_*` option). Verified end to end: a turn asking for `touch autoapprove-ok.txt && ls -l autoapprove-ok.txt` returned the real `ls` line and the file existed on disk.
+- **Off (default).** Claude Code goes through the cards above. Codex (`codex exec`) and Cursor Agent (`cursor-agent -p`) have no such channel and the switch does not apply to them either: they run with their own non-interactive defaults, so use a terminal when you need precise control.
+
+The switch is deliberately not persisted: a fresh launch is always back to off, because it is the one setting that lets an agent run arbitrary commands, and it should never be inherited silently from a previous window.
 
 ## ACP agents (Qoder / OpenCode)
 
@@ -217,7 +232,7 @@ session/request_permission <- answered by the window (a card) or by 自动批准
 session/cancel        -> stop the turn
 ```
 
-Because `session/request_permission` is a real request/response, ACP agents are the first place where an approval decision actually reaches the CLI mid-turn: the request becomes a card in the window (see [Approvals](#approvals)), and with 自动批准 on the daemon answers it itself instead.
+Because `session/request_permission` is a real request/response, an approval decision can reach an ACP agent mid-turn: the request becomes a card in the window (see [Approvals](#approvals)), and with 自动批准 on the daemon answers it itself instead. Claude Code gets the same outcome through its MCP permission tool.
 
 A daemon turn always starts a fresh agent process and a fresh `session/new`, then sends the composed prompt (session transcript + handoffs + input). That keeps behaviour identical to the CLI adapters, at the cost of not reusing the agent's own session memory yet; `session/load` is the follow-up.
 
@@ -542,7 +557,7 @@ Adapter failures are translated instead of dumping raw CLI noise: `explainError(
 
 | UI agent | Sidecar command | Notes |
 | --- | --- | --- |
-| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode acceptEdits` (or `--dangerously-skip-permissions` when 自动批准 is on) | Works end to end; streams incremental deltas and reports the real model back through `meta` |
+| Claude Code | `claude -p <text> --output-format stream-json --verbose --include-partial-messages --permission-mode default --mcp-config <per-turn config> --permission-prompt-tool mcp__agentdeck__approval` (or `--dangerously-skip-permissions` when 自动批准 is on) | Works end to end; streams incremental deltas, reports the real model through `meta`, and turns permission prompts into cards |
 | Cursor Agent | `cursor-agent -p <text> --output-format stream-json --stream-partial-output --workspace <cwd>` | Adapter implemented; this account currently reports “No models available” |
 | Codex | `codex exec --json --skip-git-repo-check <text>` | Adapter parses `item.completed` / `agent_message`; the CLI is installed here but logged out, so the UI marks it 未登录 and a turn returns the 401 hint |
 | Qoder | `qoderclicn --acp` (ACP over stdio) | Real ACP client: handshake, streamed `session/update` chunks, permission requests answered from the 自动批准 switch |
@@ -565,7 +580,8 @@ Two gotchas worth knowing:
 7. ~~Cross-platform builds: Windows and Linux sidecars, a CI matrix and release artifacts for four targets.~~
 8. ~~Per-session git worktrees with a clean-tree guard, created outside the repo so dev tooling cannot reload the window.~~
 9. ~~Opt-in 自动批准 switch, so the agent can actually run Bash/git/tests; off by default per app run.~~
-10. ~~Approval bus over `session/request_permission`: a card in the window, answered on a second socket, refused on timeout or close.~~ (ACP agents only; the CLI backends still need `canUseTool`.)
+10. ~~Approval bus over `session/request_permission`: a card in the window, answered on a second socket, refused on timeout or close.~~
+11. ~~Per-request approvals for the Claude Code CLI: the hidden `--permission-prompt-tool` turns a permission prompt into an MCP tool, and the answer travels from the window back into the CLI.~~ (Codex and Cursor Agent still have no such channel.)
 11. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
 12. ~~Settings pane: API-key access to any OpenAI/Anthropic-compatible model, with a custom base URL and custom model ids.~~
 13. ~~Task orchestration: goal → planner → queue dispatched across the available agents, one worktree per task, cancellable and persisted.~~ (Protocol works; UI pending.)
