@@ -401,6 +401,8 @@ Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.4_amd64
 已经有一个自建 tap（独立仓库 [Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck)），装的是正式 release 的 DMG。包还没有公证，首次启动若被 Gatekeeper 拦下：`xattr -dr com.apple.quarantine /Applications/AgentDeck.app`。
 
 ```bash
+# Homebrew 5 起，第三方 tap 要先显式信任一次
+brew trust luzhaotian/agentdeck
 brew install --cask luzhaotian/agentdeck/agentdeck
 brew upgrade --cask agentdeck   # 跟随后续 tag
 ```
@@ -448,10 +450,11 @@ git tag v0.2.4 && git push origin v0.2.4     # 触发四个目标的发布任务
 tap 单独放在 [Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck)，仓库名必须以 `homebrew-` 开头，Homebrew 才认：
 
 ```bash
+brew trust luzhaotian/agentdeck
 brew install --cask luzhaotian/agentdeck/agentdeck
 ```
 
-未签名包在**自建 tap** 里可以分发（保留校验和并用 `caveats` 提示），只有官方 tap 会卡 Gatekeeper。cask 现在的样子（`Casks/agentdeck.rb`）：
+`brew trust` 是 Homebrew 5 引入的门槛：第三方 tap 里的 cask 在被显式信任前不会加载，非交互安装会直接报 `Refusing to load cask … from untrusted tap`。未签名包在**自建 tap** 里可以分发（保留校验和并用 `caveats` 提示），只有官方 tap 会卡 Gatekeeper。cask 现在的样子（`Casks/agentdeck.rb`）：
 
 ```ruby
 cask "agentdeck" do
@@ -461,8 +464,7 @@ cask "agentdeck" do
   sha256 arm:   "6edc41bd…",
          intel: "f90a4563…"
 
-  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg",
-      verified: "github.com/Luzhaotian/agentdeck/"
+  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg"
   name "AgentDeck"
   desc "One window for Claude Code, Codex and Cursor Agent"
   homepage "https://github.com/Luzhaotian/agentdeck"
@@ -472,7 +474,7 @@ cask "agentdeck" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "AgentDeck.app"
 

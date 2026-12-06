@@ -52,8 +52,7 @@ const cask = `cask "agentdeck" do
   sha256 arm:   "${arm}",
          intel: "${intel}"
 
-  url "https://github.com/${repo}/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg",
-      verified: "github.com/${repo}/"
+  url "https://github.com/${repo}/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg"
   name "AgentDeck"
   desc "One window for Claude Code, Codex and Cursor Agent"
   homepage "https://github.com/${repo}"
@@ -63,7 +62,7 @@ const cask = `cask "agentdeck" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "AgentDeck.app"
 

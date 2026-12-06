@@ -399,6 +399,8 @@ Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.4_amd64.AppImag
 There is a personal tap ([Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck)) serving the released DMGs. The build is not notarized, so if Gatekeeper blocks the first launch run `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`.
 
 ```bash
+# Homebrew 5+ refuses to load a third-party tap until it is trusted once
+brew trust luzhaotian/agentdeck
 brew install --cask luzhaotian/agentdeck/agentdeck
 brew upgrade --cask agentdeck   # follows later tags
 ```
@@ -446,10 +448,11 @@ git tag v0.2.4 && git push origin v0.2.4     # triggers the release job for all 
 The tap lives in its own repository, [Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck); the name must start with `homebrew-` for `brew` to find it:
 
 ```bash
+brew trust luzhaotian/agentdeck
 brew install --cask luzhaotian/agentdeck/agentdeck
 ```
 
-An unsigned build is fine in a **personal tap** (keep the checksum and tell people about `xattr`); only the official tap enforces Gatekeeper. The cask today (`Casks/agentdeck.rb`):
+`brew trust` is a Homebrew 5 gate: casks from a third-party tap are not loaded until the tap is trusted, and a non-interactive install stops with `Refusing to load cask … from untrusted tap`. An unsigned build is fine in a **personal tap** (keep the checksum and tell people about `xattr`); only the official tap enforces Gatekeeper. The cask today (`Casks/agentdeck.rb`):
 
 ```ruby
 cask "agentdeck" do
@@ -459,8 +462,7 @@ cask "agentdeck" do
   sha256 arm:   "6edc41bd…",
          intel: "f90a4563…"
 
-  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg",
-      verified: "github.com/Luzhaotian/agentdeck/"
+  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg"
   name "AgentDeck"
   desc "One window for Claude Code, Codex and Cursor Agent"
   homepage "https://github.com/Luzhaotian/agentdeck"
@@ -470,7 +472,7 @@ cask "agentdeck" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "AgentDeck.app"
 
