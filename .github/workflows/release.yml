@@ -31,14 +31,12 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
-    # macOS signing and notarization read these. With the secrets missing, the
-    # import step below leaves MACOS_SIGNED unset and every signing step is
-    # skipped, so forks still get the old unsigned build.
-    env:
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    # Do NOT declare APPLE_SIGNING_IDENTITY (or the notarization variables) at
+    # job level: an unset secret becomes an empty string here, and Tauri reads
+    # "variable present" as "signing is configured" — v0.2.3 died at
+    # `Signing with identity ""` / `no identity found`. The import step below
+    # exports them into $GITHUB_ENV only when the certificate is really there,
+    # so a fork without secrets gets the plain unsigned build.
     steps:
       - uses: actions/checkout@v4
       - name: Linux system dependencies
@@ -75,6 +73,10 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -z "${APPLE_CERTIFICATE:-}" ]; then
             echo "APPLE_CERTIFICATE is not set: building an unsigned macOS bundle."
@@ -104,7 +106,16 @@ jobs:
               "the Apple WWDR intermediate certificate is installed."
             exit 1
           fi
+          # Hand the signing secrets to the later steps now that a verified
+          # identity exists. Writing them to $GITHUB_ENV keeps them out of the
+          # job-level env, which is what made an unsigned build try to sign.
           echo "MACOS_SIGNED=1" >> "$GITHUB_ENV"
+          for name in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value="${!name:-}"
+            if [ -n "$value" ]; then
+              printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+            fi
+          done
 
       # tauri-action creates the release once per matrix job; it only writes the
       # body when it creates one, so every job can pass the same notes safely.
