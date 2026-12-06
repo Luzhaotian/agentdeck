@@ -70,6 +70,29 @@ export function Sidebar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  // Groups fold individually and remember it: with six executors the Claude
+  // Code list alone can push Cursor and Qoder past the fold of the window.
+  const [folded, setFolded] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("agentdeck.groups.folded");
+      const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const toggleGroup = (id: string) => {
+    setFolded((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        localStorage.setItem("agentdeck.groups.folded", JSON.stringify(next));
+      } catch {
+        // A locked-down WebView can refuse storage; folding still works for
+        // this run, it just will not be remembered.
+      }
+      return next;
+    });
+  };
 
   const startRename = (session: Session) => {
     setConfirmId(null);
@@ -248,40 +271,58 @@ export function Sidebar({
           const detected = detection?.[agent.id];
           const loggedOut = detected?.auth === "missing";
           const usable = (detected?.wired ?? true) && !loggedOut;
+          // Searching overrides folding: a hit hidden in a folded group would
+          // look like "no results" to the user.
+          const isFolded = !query && folded[agent.id] === true;
           if (query && items.length === 0) return null;
           return (
             <section key={agent.id} className="mb-2.5">
               {!collapsed ? (
-                <div className="group/head flex items-center gap-1.5 rounded-[7px] px-1.5 py-1">
-                  <AgentBadge agentId={agent.id} size={16} catalog={catalog} />
-                  <span className="min-w-0 shrink truncate text-[10.5px] font-medium tracking-[0.01em] text-white/45">
-                    {agent.name}
-                  </span>
-                  {agent.kind === "api" && (
-                    <span className="shrink-0 rounded-[3px] bg-[#8fa8ff]/10 px-1 text-[8px] text-[#a3b7ff]">
-                      API
+                <div className="group/head flex items-center gap-1 rounded-[7px] px-1.5 py-1">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(agent.id)}
+                    title={isFolded ? `展开 ${agent.name}` : `折叠 ${agent.name}`}
+                    aria-expanded={!isFolded}
+                    className="no-drag flex min-w-0 flex-1 items-center gap-1.5 rounded-[5px] py-0.5 text-left transition hover:bg-white/[0.04]"
+                  >
+                    <ChevronDown
+                      size={11}
+                      className={cn(
+                        "shrink-0 text-white/25 transition-transform duration-200",
+                        isFolded && "-rotate-90",
+                      )}
+                    />
+                    <AgentBadge agentId={agent.id} size={16} catalog={catalog} />
+                    <span className="min-w-0 shrink truncate text-[10.5px] font-medium tracking-[0.01em] text-white/45">
+                      {agent.name}
                     </span>
-                  )}
-                  {detected?.version && (
-                    <span
-                      title={`${detected.path ?? agent.id} · ${detected.version}`}
-                      className="min-w-0 max-w-[86px] truncate text-[8.5px] tabular-nums text-white/22"
-                    >
-                      {detected.version}
-                    </span>
-                  )}
-                  {!usable && (
-                    <span
-                      title={
-                        loggedOut
-                          ? `${agent.name} 已安装但未登录，先在终端登录再回来`
-                          : `${agent.name} 的适配器还没接上`
-                      }
-                      className="shrink-0 rounded-[3px] bg-[#e8c48a]/10 px-1 text-[8px] text-[#e6c07b]"
-                    >
-                      {loggedOut ? "未登录" : "未接入"}
-                    </span>
-                  )}
+                    {agent.kind === "api" && (
+                      <span className="shrink-0 rounded-[3px] bg-[#8fa8ff]/10 px-1 text-[8px] text-[#a3b7ff]">
+                        API
+                      </span>
+                    )}
+                    {detected?.version && (
+                      <span
+                        title={`${detected.path ?? agent.id} · ${detected.version}`}
+                        className="min-w-0 flex-1 truncate text-right text-[8.5px] tabular-nums text-white/22"
+                      >
+                        {detected.version}
+                      </span>
+                    )}
+                    {!usable && (
+                      <span
+                        title={
+                          loggedOut
+                            ? `${agent.name} 已安装但未登录，先在终端登录再回来`
+                            : `${agent.name} 的适配器还没接上`
+                        }
+                        className="shrink-0 rounded-[3px] bg-[#e8c48a]/10 px-1 text-[8px] text-[#e6c07b]"
+                      >
+                        {loggedOut ? "未登录" : "未接入"}
+                      </span>
+                    )}
+                  </button>
                   <span className="ml-auto text-[9px] tabular-nums text-white/20">
                     {items.length}
                   </span>
@@ -326,7 +367,7 @@ export function Sidebar({
                 </div>
               )}
 
-              {items.length === 0 && !collapsed && !query && (
+              {items.length === 0 && !collapsed && !query && !isFolded && (
                 <div className="px-2 py-1.5 text-[9.5px] leading-relaxed text-white/18">
                   {agent.kind === "api"
                     ? "暂无会话"
@@ -339,171 +380,172 @@ export function Sidebar({
               )}
 
               <div className="space-y-0.5">
-                {items.map((session, index) => {
-                  const active = session.id === activeId;
-                  // Buckets are derived from the timestamp on every render, so
-                  // a session opened yesterday does not stay under 今天.
-                  const group = sessionGroup(session);
-                  const previous = items[index - 1];
-                  const newGroup =
-                    !collapsed && !query && (!previous || group !== sessionGroup(previous));
-                  if (collapsed) {
-                    return (
-                      <button
-                        key={session.id}
-                        type="button"
-                        title={session.title}
-                        onClick={() => onSelect(session.id)}
-                        className={cn(
-                          "no-drag flex h-8 w-full items-center justify-center rounded-[8px] transition",
-                          active ? "bg-white/[0.1]" : "hover:bg-white/[0.05]",
-                        )}
-                      >
-                        <span
+                {!isFolded &&
+                  items.map((session, index) => {
+                    const active = session.id === activeId;
+                    // Buckets are derived from the timestamp on every render, so
+                    // a session opened yesterday does not stay under 今天.
+                    const group = sessionGroup(session);
+                    const previous = items[index - 1];
+                    const newGroup =
+                      !collapsed && !query && (!previous || group !== sessionGroup(previous));
+                    if (collapsed) {
+                      return (
+                        <button
+                          key={session.id}
+                          type="button"
+                          title={session.title}
+                          onClick={() => onSelect(session.id)}
                           className={cn(
-                            "h-[5px] w-[5px] rounded-full",
-                            session.state === "running" ? "bg-[#7fd4c1]" : "bg-white/25",
+                            "no-drag flex h-8 w-full items-center justify-center rounded-[8px] transition",
+                            active ? "bg-white/[0.1]" : "hover:bg-white/[0.05]",
                           )}
-                        />
-                      </button>
-                    );
-                  }
-                  return (
-                    <div key={session.id}>
-                      {newGroup && (
-                        <div className="mt-1.5 px-2 pb-0.5 pt-1 text-[8.5px] uppercase tracking-[0.12em] text-white/18">
-                          {group}
-                        </div>
-                      )}
-                      {editingId === session.id ? (
-                        <div className="flex items-center gap-1 rounded-[10px] bg-white/[0.075] px-2 py-1.5">
-                          <input
-                            autoFocus
-                            value={draft}
-                            onChange={(event) => setDraft(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") commitRename();
-                              if (event.key === "Escape") {
-                                setEditingId(null);
-                                setDraft("");
-                              }
-                            }}
-                            onFocus={(event) => event.currentTarget.select()}
-                            onBlur={commitRename}
-                            maxLength={80}
-                            aria-label="会话名称"
-                            className="no-drag min-w-0 flex-1 rounded bg-black/25 px-1.5 py-0.5 text-[11.5px] text-white/90 outline-none ring-1 ring-white/15 focus:ring-[#9db4ff]/50"
-                          />
-                          <button
-                            type="button"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={commitRename}
-                            title="保存名称（回车）"
-                            className="no-drag rounded p-0.5 text-[#7fd4c1] hover:bg-white/10"
-                          >
-                            <Check size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => {
-                              setEditingId(null);
-                              setDraft("");
-                            }}
-                            title="取消（Esc）"
-                            className="no-drag rounded p-0.5 text-white/35 hover:bg-white/10"
-                          >
-                            <X size={12} />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="group relative" onMouseLeave={() => setConfirmId(null)}>
-                          <button
-                            type="button"
-                            onClick={() => onSelect(session.id)}
-                            onDoubleClick={() => startRename(session)}
+                        >
+                          <span
                             className={cn(
-                              "no-drag relative flex w-full items-start gap-2 rounded-[10px] px-2 py-2 pr-12 text-left transition",
-                              active
-                                ? "bg-white/[0.085] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
-                                : "hover:bg-white/[0.04]",
+                              "h-[5px] w-[5px] rounded-full",
+                              session.state === "running" ? "bg-[#7fd4c1]" : "bg-white/25",
                             )}
-                          >
-                            <span className="mt-[6px] flex w-1.5 shrink-0 justify-center">
-                              <span
-                                className={cn(
-                                  "h-[5px] w-[5px] rounded-full",
-                                  session.state === "running"
-                                    ? "bg-[#7fd4c1] shadow-[0_0_8px_rgba(127,212,193,0.7)] pulse-dot"
-                                    : active
-                                      ? "bg-white/45"
-                                      : "bg-white/15",
-                                )}
-                              />
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="flex items-center gap-1.5">
-                                <span className="truncate text-[11.5px] font-medium tracking-[-0.005em] text-white/85">
-                                  {session.title}
-                                </span>
-                                {session.state === "running" && (
-                                  <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold uppercase tracking-[0.08em] text-[#7fd4c1]">
-                                    live
-                                  </span>
-                                )}
-                              </span>
-                              <span className="mt-[3px] block truncate text-[10px] leading-[1.45] text-white/30">
-                                {session.preview}
-                              </span>
-                              <span className="mt-[4px] flex items-center gap-1.5 text-[9px] text-white/22">
-                                <span className="max-w-[120px] truncate">{session.model}</span>
-                                <span className="text-white/12">·</span>
-                                <span className="shrink-0">{session.time}</span>
-                                {(session.handoffs?.length ?? 0) > 0 && (
-                                  <span className="shrink-0 rounded bg-[#b48cff]/10 px-1 text-[8px] text-[#c4a7ff]">
-                                    带 {session.handoffs?.length} 份记录
-                                  </span>
-                                )}
-                              </span>
-                            </span>
-                          </button>
-                          <div className="absolute right-1 top-1.5 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                          />
+                        </button>
+                      );
+                    }
+                    return (
+                      <div key={session.id}>
+                        {newGroup && (
+                          <div className="mt-1.5 px-2 pb-0.5 pt-1 text-[8.5px] uppercase tracking-[0.12em] text-white/18">
+                            {group}
+                          </div>
+                        )}
+                        {editingId === session.id ? (
+                          <div className="flex items-center gap-1 rounded-[10px] bg-white/[0.075] px-2 py-1.5">
+                            <input
+                              autoFocus
+                              value={draft}
+                              onChange={(event) => setDraft(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") commitRename();
+                                if (event.key === "Escape") {
+                                  setEditingId(null);
+                                  setDraft("");
+                                }
+                              }}
+                              onFocus={(event) => event.currentTarget.select()}
+                              onBlur={commitRename}
+                              maxLength={80}
+                              aria-label="会话名称"
+                              className="no-drag min-w-0 flex-1 rounded bg-black/25 px-1.5 py-0.5 text-[11.5px] text-white/90 outline-none ring-1 ring-white/15 focus:ring-[#9db4ff]/50"
+                            />
                             <button
                               type="button"
-                              onClick={() => startRename(session)}
-                              title="重命名会话（也可双击标题）"
-                              className="no-drag rounded p-1 text-white/30 transition hover:bg-white/10 hover:text-white/70"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={commitRename}
+                              title="保存名称（回车）"
+                              className="no-drag rounded p-0.5 text-[#7fd4c1] hover:bg-white/10"
                             >
-                              <Pencil size={11} />
+                              <Check size={12} />
                             </button>
-                            {confirmId === session.id ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setConfirmId(null);
-                                  onDelete(session.id);
-                                }}
-                                title="再点一次确认删除"
-                                className="no-drag rounded bg-[#ff8080]/15 px-1.5 py-1 text-[9px] font-medium text-[#ffb2b2] transition hover:bg-[#ff8080]/25"
-                              >
-                                删除？
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmId(session.id)}
-                                title="删除会话"
-                                className="no-drag rounded p-1 text-white/30 transition hover:bg-white/10 hover:text-[#ffb2b2]"
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => {
+                                setEditingId(null);
+                                setDraft("");
+                              }}
+                              title="取消（Esc）"
+                              className="no-drag rounded p-0.5 text-white/35 hover:bg-white/10"
+                            >
+                              <X size={12} />
+                            </button>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        ) : (
+                          <div className="group relative" onMouseLeave={() => setConfirmId(null)}>
+                            <button
+                              type="button"
+                              onClick={() => onSelect(session.id)}
+                              onDoubleClick={() => startRename(session)}
+                              className={cn(
+                                "no-drag relative flex w-full items-start gap-2 rounded-[10px] px-2 py-2 pr-12 text-left transition",
+                                active
+                                  ? "bg-white/[0.085] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
+                                  : "hover:bg-white/[0.04]",
+                              )}
+                            >
+                              <span className="mt-[6px] flex w-1.5 shrink-0 justify-center">
+                                <span
+                                  className={cn(
+                                    "h-[5px] w-[5px] rounded-full",
+                                    session.state === "running"
+                                      ? "bg-[#7fd4c1] shadow-[0_0_8px_rgba(127,212,193,0.7)] pulse-dot"
+                                      : active
+                                        ? "bg-white/45"
+                                        : "bg-white/15",
+                                  )}
+                                />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="flex items-center gap-1.5">
+                                  <span className="truncate text-[11.5px] font-medium tracking-[-0.005em] text-white/85">
+                                    {session.title}
+                                  </span>
+                                  {session.state === "running" && (
+                                    <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold uppercase tracking-[0.08em] text-[#7fd4c1]">
+                                      live
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="mt-[3px] block truncate text-[10px] leading-[1.45] text-white/30">
+                                  {session.preview}
+                                </span>
+                                <span className="mt-[4px] flex items-center gap-1.5 text-[9px] text-white/22">
+                                  <span className="max-w-[120px] truncate">{session.model}</span>
+                                  <span className="text-white/12">·</span>
+                                  <span className="shrink-0">{session.time}</span>
+                                  {(session.handoffs?.length ?? 0) > 0 && (
+                                    <span className="shrink-0 rounded bg-[#b48cff]/10 px-1 text-[8px] text-[#c4a7ff]">
+                                      带 {session.handoffs?.length} 份记录
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                            </button>
+                            <div className="absolute right-1 top-1.5 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                              <button
+                                type="button"
+                                onClick={() => startRename(session)}
+                                title="重命名会话（也可双击标题）"
+                                className="no-drag rounded p-1 text-white/30 transition hover:bg-white/10 hover:text-white/70"
+                              >
+                                <Pencil size={11} />
+                              </button>
+                              {confirmId === session.id ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmId(null);
+                                    onDelete(session.id);
+                                  }}
+                                  title="再点一次确认删除"
+                                  className="no-drag rounded bg-[#ff8080]/15 px-1.5 py-1 text-[9px] font-medium text-[#ffb2b2] transition hover:bg-[#ff8080]/25"
+                                >
+                                  删除？
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmId(session.id)}
+                                  title="删除会话"
+                                  className="no-drag rounded p-1 text-white/30 transition hover:bg-white/10 hover:text-[#ffb2b2]"
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </section>
           );
