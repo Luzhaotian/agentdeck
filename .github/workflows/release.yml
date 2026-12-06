@@ -202,3 +202,48 @@ jobs:
             src-tauri/target/**/release/bundle/appimage/*.AppImage
           if-no-files-found: warn
           retention-days: 14
+
+  # Keep the Homebrew tap in step with each tag. The tap lives in a separate
+  # repository (Luzhaotian/homebrew-agentdeck) and needs a token that can push
+  # to it, so the job is a no-op until TAP_TOKEN exists — a fork still gets a
+  # green release without configuring anything.
+  cask:
+    name: Homebrew cask
+    needs: bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for the tap token
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          if [ -z "${TAP_TOKEN:-}" ]; then
+            echo "TAP_TOKEN is not set: the cask is left untouched."
+          else
+            echo "TAP_TOKEN_SET=1" >> "$GITHUB_ENV"
+          fi
+      - name: Clone the tap
+        if: env.TAP_TOKEN_SET == '1'
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/Luzhaotian/homebrew-agentdeck.git" tap
+      # GitHub already reports a sha256 digest for every uploaded asset, so the
+      # script never downloads the 40+ MB DMGs.
+      - name: Rewrite the cask for this tag
+        if: env.TAP_TOKEN_SET == '1'
+        env:
+          GITHUB_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: node scripts/update-cask.mjs "${GITHUB_REF_NAME}" --cask tap/Casks/agentdeck.rb
+      - name: Commit and push the tap
+        if: env.TAP_TOKEN_SET == '1'
+        run: |
+          cd tap
+          if git diff --quiet; then
+            echo "The cask already points at ${GITHUB_REF_NAME}; nothing to push."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "feat: cask for AgentDeck ${GITHUB_REF_NAME}"
+          git push

@@ -396,7 +396,14 @@ Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.4_amd64.AppImag
 
 ### Homebrew
 
-Not in official `homebrew/cask` yet (see “Publishing a Homebrew cask” below). Until then, `scripts/install.sh` downloads the newest DMG, clears quarantine and installs into `/Applications`:
+There is a personal tap ([Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck)) serving the released DMGs. The build is not notarized, so if Gatekeeper blocks the first launch run `xattr -dr com.apple.quarantine /Applications/AgentDeck.app`.
+
+```bash
+brew install --cask luzhaotian/agentdeck/agentdeck
+brew upgrade --cask agentdeck   # follows later tags
+```
+
+Official `homebrew/cask` is still out of reach (see “Publishing a Homebrew cask” below). Without Homebrew, `scripts/install.sh` downloads the newest DMG, clears quarantine and installs into `/Applications`:
 
 ```bash
 # latest tag
@@ -429,31 +436,33 @@ git tag v0.2.4 && git push origin v0.2.4     # triggers the release job for all 
 | Stable, versioned download URL (`/releases/download/<tag>/<file>`) | yes |
 | `version` and `sha256` derivable from the URL | yes — `brew create --cask <url>` fills them |
 | `livecheck` can see new releases | yes — the GitHub release URL works by default |
-| Both architectures (arm64 + Intel) | yes — two DMGs, `on_arm` / `on_intel` in the cask |
+| Both architectures (arm64 + Intel) | yes — two DMGs, `arch arm: "aarch64", intel: "x64"` in the cask |
 | Developer ID signature + notarization + staple | no — needs Apple Developer Program ($99/yr) |
 | Notability threshold (stars/forks/watchers) | no — needs time and reach |
-| Distribute from a personal tap | needs `Casks/agentdeck.rb` committed |
+| Distribute from a personal tap | yes — [homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck), bumped by the release workflow when `TAP_TOKEN` exists |
 
 ### Personal tap (available today)
 
-Add `Casks/agentdeck.rb` at the repo root (skeleton below), then:
+The tap lives in its own repository, [Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck); the name must start with `homebrew-` for `brew` to find it:
 
 ```bash
-brew tap Luzhaotian/agentdeck https://github.com/Luzhaotian/agentdeck
-brew install --cask agentdeck
+brew install --cask luzhaotian/agentdeck/agentdeck
 ```
 
-`brew tap <user>/<repo> <url>` points at any repo; a separate `homebrew-agentdeck` repo works too. An unsigned build is fine in a **personal tap** (keep the checksum and warn in `caveats`); only the official tap enforces Gatekeeper.
+An unsigned build is fine in a **personal tap** (keep the checksum and tell people about `xattr`); only the official tap enforces Gatekeeper. The cask today (`Casks/agentdeck.rb`):
 
 ```ruby
 cask "agentdeck" do
-  version "0.2.4"
-  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.4_aarch64.dmg
-         intel: "…"   # shasum -a 256 AgentDeck_0.2.4_x64.dmg
+  arch arm: "aarch64", intel: "x64"
 
-  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch == :arm ? "aarch64" : "x64"}.dmg"
+  version "0.2.4"
+  sha256 arm:   "6edc41bd…",
+         intel: "f90a4563…"
+
+  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg",
+      verified: "github.com/Luzhaotian/agentdeck/"
   name "AgentDeck"
-  desc "A desktop command deck for coding agents"
+  desc "One window for Claude Code, Codex and Cursor Agent"
   homepage "https://github.com/Luzhaotian/agentdeck"
 
   livecheck do
@@ -461,25 +470,27 @@ cask "agentdeck" do
     strategy :github_latest
   end
 
+  depends_on macos: ">= :big_sur"
+
   app "AgentDeck.app"
 
   zap trash: [
     "~/Library/Application Support/AgentDeck",
     "~/Library/Caches/dev.agentdeck.app",
+    "~/Library/Preferences/dev.agentdeck.app.plist",
+    "~/Library/Saved Application State/dev.agentdeck.app.savedState",
+    "~/Library/WebKit/dev.agentdeck.app",
   ]
-
-  caveats <<~EOS
-    This build is not signed or notarized. If macOS blocks it:
-      xattr -dr com.apple.quarantine "#{appdir}/AgentDeck.app"
-  EOS
 end
 ```
 
 Notes:
 
-- The `arch == :arm ? "aarch64" : "x64"` interpolation maps one cask onto both DMGs. Do **not** use `version :latest` + `sha256 :no_check`; a personal tap should keep checksums, and the official tap does not exempt unsigned builds.
-- `app "AgentDeck.app"` is the only artifact stanza needed. `zap trash` removes the database and worktrees; leaving out `agentdeck.db` would leak the sessions.
-- Keep the `caveats` quarantine hint while unsigned and delete it once signing lands, before submitting to `homebrew-cask`.
+- `arch arm: "aarch64", intel: "x64"` is what turns one cask into the two DMG filenames. Do **not** use `version :latest` + `sha256 :no_check`; a personal tap should keep checksums, and the official tap does not exempt unsigned builds.
+- Both `sha256` values come from [scripts/update-cask.mjs](scripts/update-cask.mjs), which reads the `digest` field GitHub reports for each uploaded asset — no 40 MB download.
+- `app "AgentDeck.app"` is the only artifact stanza needed. `zap trash` covers the database plus caches, preferences and WebKit data.
+- The build is not notarized, so the install docs spell out `xattr -dr com.apple.quarantine` instead of a `caveats` block (Homebrew only prints caveats in some paths, easy to miss). Delete the note once signing lands.
+- **The cask is bumped on release**: the `cask` job at the end of `release.yml` runs only when `TAP_TOKEN` (a fine-grained token that can push the tap) exists — it clones the tap, runs `scripts/update-cask.mjs "${GITHUB_REF_NAME}"` and commits only if something changed. Without the token the job prints one line and exits, so forks stay green. To do it by hand: `node scripts/update-cask.mjs v0.2.4 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`.
 - Test locally before submitting: `brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`.
 
 ### Checklist for official `homebrew/cask`
@@ -582,7 +593,7 @@ Two gotchas worth knowing:
 9. ~~Opt-in 自动批准 switch, so the agent can actually run Bash/git/tests; off by default per app run.~~
 10. ~~Approval bus over `session/request_permission`: a card in the window, answered on a second socket, refused on timeout or close.~~
 11. ~~Per-request approvals for the Claude Code CLI: the hidden `--permission-prompt-tool` turns a permission prompt into an MCP tool, and the answer travels from the window back into the CLI.~~ (Codex and Cursor Agent still have no such channel.)
-11. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
-12. ~~Settings pane: API-key access to any OpenAI/Anthropic-compatible model, with a custom base URL and custom model ids.~~
-13. ~~Task orchestration: goal → planner → queue dispatched across the available agents, one worktree per task, cancellable and persisted.~~ (Protocol works; UI pending.)
-14. Homebrew cask. The signing / notarization / stapling pipeline is in place (see *Code signing*); it needs the Apple secrets and a fresh tag.
+12. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
+13. ~~Settings pane: API-key access to any OpenAI/Anthropic-compatible model, with a custom base URL and custom model ids.~~
+14. ~~Task orchestration: goal → planner → queue dispatched across the available agents, one worktree per task, cancellable and persisted.~~ (Daemon and board are both wired up.)
+15. Homebrew. The personal tap works (`brew install --cask luzhaotian/agentdeck/agentdeck`, bumped by the `cask` job on every tag); official `homebrew/cask` still needs signing + notarization (see *Code signing*) and the notability threshold.

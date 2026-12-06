@@ -398,7 +398,14 @@ Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.4_amd64
 
 ### Homebrew
 
-尚未进入官方 `homebrew/cask`（原因与准备工作见下文「上架 Homebrew cask」）。在那之前可以用 `scripts/install.sh` 一条命令下载最新 DMG、清掉 quarantine 并装进 `/Applications`：
+已经有一个自建 tap（独立仓库 [Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck)），装的是正式 release 的 DMG。包还没有公证，首次启动若被 Gatekeeper 拦下：`xattr -dr com.apple.quarantine /Applications/AgentDeck.app`。
+
+```bash
+brew install --cask luzhaotian/agentdeck/agentdeck
+brew upgrade --cask agentdeck   # 跟随后续 tag
+```
+
+官方 `homebrew/cask` 还进不去（原因见下文「上架 Homebrew cask」）。不想用 Homebrew 的话，`scripts/install.sh` 一条命令下载最新 DMG、清掉 quarantine 并装进 `/Applications`：
 
 ```bash
 # 直接跑（最新 tag）
@@ -431,31 +438,33 @@ git tag v0.2.4 && git push origin v0.2.4     # 触发四个目标的发布任务
 | 稳定的版本化下载 URL（`/releases/download/<tag>/<file>`） | ✅ 已有 |
 | 版本号可从 URL 推导（`version` + `sha256`） | ✅ 已有，`brew create --cask <url>` 能自动填 |
 | `livecheck` 能发现新版本 | ✅ GitHub Release URL 默认可查 |
-| 多架构（arm64 + Intel） | ✅ 两个 DMG，cask 里用 `on_arm` / `on_intel` |
+| 多架构（arm64 + Intel） | ✅ 两个 DMG，cask 里用 `arch arm: "aarch64", intel: "x64"` |
 | Developer ID 签名 + 公证 + staple | ❌ 需要 Apple Developer Program（$99/年） |
 | 知名度门槛（star/fork/watcher） | ❌ 需要时间与传播 |
-| 先从自建 tap 分发 | ⬜ 可立即做 |
+| 先从自建 tap 分发 | ✅ [homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck)，配 `TAP_TOKEN` 后发版自动同步 |
 
 ### 自建 tap（现在就能用）
 
-先在本仓库根目录放一个 `Casks/agentdeck.rb`（下面有骨架），然后：
+tap 单独放在 [Luzhaotian/homebrew-agentdeck](https://github.com/Luzhaotian/homebrew-agentdeck)，仓库名必须以 `homebrew-` 开头，Homebrew 才认：
 
 ```bash
-brew tap Luzhaotian/agentdeck https://github.com/Luzhaotian/agentdeck
-brew install --cask agentdeck
+brew install --cask luzhaotian/agentdeck/agentdeck
 ```
 
-`brew tap <user>/<repo> <url>` 可以指向任意仓库；也可以单独建一个 `homebrew-agentdeck` 仓库。未签名包在**自建 tap** 里可以分发（保留校验和并用 `caveats` 提示），只有官方 tap 会卡 Gatekeeper。cask 骨架：
+未签名包在**自建 tap** 里可以分发（保留校验和并用 `caveats` 提示），只有官方 tap 会卡 Gatekeeper。cask 现在的样子（`Casks/agentdeck.rb`）：
 
 ```ruby
 cask "agentdeck" do
-  version "0.2.4"
-  sha256 arm:   "…",  # shasum -a 256 AgentDeck_0.2.4_aarch64.dmg
-         intel: "…"   # shasum -a 256 AgentDeck_0.2.4_x64.dmg
+  arch arm: "aarch64", intel: "x64"
 
-  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch == :arm ? "aarch64" : "x64"}.dmg"
+  version "0.2.4"
+  sha256 arm:   "6edc41bd…",
+         intel: "f90a4563…"
+
+  url "https://github.com/Luzhaotian/agentdeck/releases/download/v#{version}/AgentDeck_#{version}_#{arch}.dmg",
+      verified: "github.com/Luzhaotian/agentdeck/"
   name "AgentDeck"
-  desc "A desktop command deck for coding agents"
+  desc "One window for Claude Code, Codex and Cursor Agent"
   homepage "https://github.com/Luzhaotian/agentdeck"
 
   livecheck do
@@ -463,29 +472,27 @@ cask "agentdeck" do
     strategy :github_latest
   end
 
-  on_arm do
-    depends_on arch: :arm64
-  end
+  depends_on macos: ">= :big_sur"
 
   app "AgentDeck.app"
 
   zap trash: [
     "~/Library/Application Support/AgentDeck",
     "~/Library/Caches/dev.agentdeck.app",
+    "~/Library/Preferences/dev.agentdeck.app.plist",
+    "~/Library/Saved Application State/dev.agentdeck.app.savedState",
+    "~/Library/WebKit/dev.agentdeck.app",
   ]
-
-  caveats <<~EOS
-    This build is not signed or notarized. If macOS blocks it:
-      xattr -dr com.apple.quarantine "#{appdir}/AgentDeck.app"
-  EOS
 end
 ```
 
 要点：
 
-- `#{arch == :arm ? "aarch64" : "x64"}` 让同一个 cask 对应两个 DMG；**不要**用 `version :latest` + `sha256 :no_check`，官方 tap 对未签名包不做例外，而自建 tap 也应尽量保留校验。
-- `app "AgentDeck.app"` 是唯一需要的 artifact stanza；`zap trash` 清理数据库和工作树，但**不**删 `agentdeck.db` 之外的用户数据会漏。
-- 自建 tap 里加入 `caveats` 提示 quarantine 处理；等签名公证完成后删除该段，再提交到官方 `homebrew-cask`。
+- `arch arm: "aarch64", intel: "x64"` 让同一个 cask 拼出两个 DMG 的文件名；**不要**用 `version :latest` + `sha256 :no_check`，官方 tap 对未签名包不做例外，自建 tap 也应保留校验。
+- `sha256` 两个值由 [scripts/update-cask.mjs](scripts/update-cask.mjs) 从 GitHub Releases API 里直接读 `digest`（`sha256:…`），不需要下载 40+ MB 的 DMG。
+- `app "AgentDeck.app"` 是唯一需要的 artifact stanza；`zap trash` 覆盖数据库、钥匙串之外的缓存、偏好、WebKit 数据。
+- 还没公证，所以 README 里显式写了 `xattr -dr com.apple.quarantine`，没有用 `caveats` 块（Homebrew 只对少数情况打印 caveats，藏在 `brew info` 里容易被忽略）。等签名公证完成后这一步就能删。
+- **发版自动同步 cask**：`release.yml` 末尾有一个 `cask` job，只有配了 `TAP_TOKEN`（能推 tap 仓库的 fine-grained token）才会跑 —— clone tap、跑 `scripts/update-cask.mjs "${GITHUB_REF_NAME}"`、有 diff 才 commit+push。没配 token 时整个 job 打印一行然后退出，fork 不会红。手动补跑：`node scripts/update-cask.mjs v0.2.4 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`。
 - 官方提交前自测：`brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`。
 
 ### 上官方 `homebrew/cask` 的完整清单
@@ -588,7 +595,7 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 9. ~~可选的「自动批准」开关，让 Agent 真正能跑 Bash/git/测试；每次启动默认关闭。~~
 10. ~~基于 `session/request_permission` 的审批总线：窗口里的卡片，在第二条 socket 上回答，超时或关窗即拒绝。~~
 11. ~~Claude Code 的逐条审批：用隐藏的 `--permission-prompt-tool` 把权限提示变成一个 MCP 工具，答案从窗口回到 CLI。~~（Codex 与 Cursor Agent 仍没有回传通道。）
-11. ~~Qoder/OpenCode 的 ACP 适配器（`initialize` → `session/new` → `session/prompt`，`session/update` 事件）。~~
-12. ~~设置面板：API Key 直连国内外任意 OpenAI / Anthropic 兼容模型，含自定义 Base URL 与自定义模型 id。~~
-13. ~~任务编排：目标 → 规划器拆任务 → 队列按可用性分配到各执行器，每任务独立 worktree，可取消、可持久化。~~（协议已通，界面待接。）
-14. Homebrew cask。签名 / 公证 / staple 的工作流已经就绪（见「签名与公证」），配好 Apple 凭据并发一个新 tag 即可。
+12. ~~Qoder/OpenCode 的 ACP 适配器（`initialize` → `session/new` → `session/prompt`，`session/update` 事件）。~~
+13. ~~设置面板：API Key 直连国内外任意 OpenAI / Anthropic 兼容模型，含自定义 Base URL 与自定义模型 id。~~
+14. ~~任务编排：目标 → 规划器拆任务 → 队列按可用性分配到各执行器，每任务独立 worktree，可取消、可持久化。~~（daemon 与看板都已接上。）
+15. Homebrew。自建 tap 已通（`homebrew-agentdeck` + `brew install --cask luzhaotian/agentdeck/agentdeck`，发版时 `release.yml` 的 `cask` job 同步版本号与 sha256）；进官方 `homebrew/cask` 还差签名 + 公证（工作流已就绪，见「签名与公证」）与知名度门槛。
