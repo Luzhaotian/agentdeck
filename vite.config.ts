@@ -25,6 +25,10 @@ export default defineConfig({
         // Editing a workflow reloaded the whole window five times in a row
         // while a release was being cut; the UI never imports these.
         "**/.github/**",
+        // bun test rewrites nothing, but helper edits were reloading the window
+        // mid-turn; neither tests nor scripts are ever imported by the UI.
+        "**/tests/**",
+        "**/scripts/**",
       ],
     },
   },

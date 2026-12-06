@@ -171,6 +171,8 @@ type PromptPayload = {
 type Snapshot = {
   sessions?: unknown;
   messages?: unknown;
+  /** Session that was open in the window when the snapshot was taken. */
+  activeId?: unknown;
 };
 
 const parentPid = process.ppid;
@@ -276,6 +278,10 @@ const execArgv = execArgvShared;
 // Where the snapshot lives, per platform convention. Earlier builds hardcoded
 // the macOS path, which left Windows and Linux with no writable directory.
 function appDataDir() {
+  // Escape hatch for tests and for running a second, isolated deck: everything
+  // writable (db, worktrees, mcp config) hangs off this one directory.
+  const override = process.env.AGENTD_DATA?.trim();
+  if (override) return override;
   if (process.platform === "darwin") {
     return join(homedir(), "Library", "Application Support", "AgentDeck");
   }
@@ -459,9 +465,13 @@ function loadSnapshot() {
 
 function saveSnapshot(snapshot: Snapshot) {
   if (!db) return false;
+  // activeId has to survive the round-trip too: without it the window reopens
+  // whichever session happens to be first instead of the one being worked on.
+  const activeId = typeof snapshot.activeId === "string" ? snapshot.activeId : "";
   const json = JSON.stringify({
     sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions : [],
     messages: snapshot.messages && typeof snapshot.messages === "object" ? snapshot.messages : {},
+    ...(activeId ? { activeId } : {}),
   });
   if (json.length > 20_000_000) throw new Error("snapshot too large");
   db.run(

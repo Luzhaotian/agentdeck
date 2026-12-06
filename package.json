@@ -12,6 +12,8 @@
     "tauri": "tauri",
     "daemon:dev": "bun run daemon/src/index.ts",
     "daemon:build": "bash scripts/build-sidecar.sh",
+    "test": "bun test tests",
+    "test:watch": "bun test tests --watch",
     "acp:selfcheck": "bun scripts/acp-selfcheck.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

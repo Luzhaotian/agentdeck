@@ -33,6 +33,20 @@ jobs:
           path: dist
           retention-days: 7
 
+  tests:
+    name: Daemon tests (bun test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      # The suites boot the real daemon against throwaway databases and drive it
+      # over its websocket, so they need git (the worktree tests) but no build.
+      - name: bun test
+        run: bun test tests
+        timeout-minutes: 10
+
   commitlint:
     name: Commit messages
     runs-on: ubuntu-latest
