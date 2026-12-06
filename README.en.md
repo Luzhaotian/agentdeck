@@ -237,15 +237,18 @@ The gear at the bottom of the sidebar (present in collapsed mode too) opens Sett
 
 ## Task orchestration
 
-The sidebar answers *which agents exist on this machine*. Orchestration answers the next question: given a goal, who does the work, how is it split, and where does it run? The layer works in the sidecar today; the UI entry point is not wired yet.
+The sidebar answers *which agents exist on this machine*. Orchestration answers the next question: given a goal, who does the work, how is it split, and where does it run? It lives in the **任务** tab of the right panel: write a goal, press 拆解并派发, and every task shows its agent, branch, status and result.
 
-- **Protocol**: send `{"type":"orchestrate","goal":"…","autoApprove":true}`, subscribe with `{"type":"tasks"}`, cancel one task with `{"type":"task-cancel","id"}`, drop finished ones with `{"type":"tasks-clear"}`. Tasks persist in the `tasks` table; a task that was running when the daemon died is queued again.
+- **Protocol**: send `{"type":"orchestrate","goal":"…","autoApprove":true}`, subscribe with `{"type":"tasks"}`, cancel one task with `{"type":"task-cancel","id"}`, merge a finished one back with `{"type":"task-merge","id"}`, throw away a failed run's worktree with `{"type":"task-discard","id"}`, drop finished ones with `{"type":"tasks-clear"}`. Tasks persist in the `tasks` table; a task that was running when the daemon died is queued again.
 - **Planning**: one usable agent (claude → codex → cursor) is asked, with an `AGENTD_PLAN_V1` marker, to answer only `[{"title","detail"}]`. JSON wrapped in prose or fences still parses (outermost array, every item validated). If planning fails — missing CLI, not logged in, no JSON — the goal degrades to a single task with the reason attached instead of being dropped.
 - **Dispatch**: `daemon/src/orchestrator.ts` holds only the queue and knows nothing about processes; prompts, argv, worktrees and cancellation are injected from `daemon/src/index.ts`. Defaults are two tasks at a time (`AGENTD_MAX_PARALLEL`) and one per agent (`AGENTD_AGENT_PARALLEL`), across installed, wired agents whose `auth` is not `missing`, least-loaded first, so work spreads out instead of piling onto the first agent.
 - **Isolation**: every task gets its own git worktree on an `agentdeck/run-…` branch (timestamp plus sequence and random suffix, so two tasks starting in the same second do not collide). Cancelled or failed tasks lose their worktree only when it is clean; uncommitted edits stay.
 - **Unattended runs need the opt-in**: `orchestrate` refuses when `autoApprove` is false — headless CLIs have no mid-turn permission channel.
 - **Verified end to end** (`npm run orchestrator:probe`, mock CLIs): three tasks, two agents, concurrency 2, every task `done` in its own existing worktree; the list survives a restart; cancelling a running task marks it `cancelled`, kills the child and removes the clean worktree.
-- **Not done yet**: the task board in the UI, merging task branches back into main, and ACP `session/load` (each task is a fresh session).
+- **Board**: grouped by goal; each row is status + title + agent + branch, and expands to the task brief, the agent's text and any error. Queued/running rows offer 取消, finished-but-unmerged rows offer 合并回主干, merged rows show a badge, and failed runs keep their worktree until 清理工作树 is pressed.
+- **Merging back**: refuses a dirty main workspace (the toast says why), then `git merge --no-ff` into the current branch; a conflict is aborted and reported, so the repo is never left half-merged. On success the worktree and the `agentdeck/run-*` branch are deleted and the row stops advertising a branch that no longer exists.
+- **Failures keep their changes**: a failed or cancelled run only loses its worktree when it is clean, so the edits stay inspectable; 清理工作树 is the explicit way to throw them away.
+- **Not done yet**: ACP `session/load` (each task is a fresh session).
 ## One window, one agentd
 
 Three things guarantee a database only ever has one writer:
