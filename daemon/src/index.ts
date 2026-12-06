@@ -5,7 +5,9 @@ import { basename, dirname, join } from "node:path";
 
 import { AcpClient } from "./acp";
 import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
+import { Orchestrator, parsePlan, type AgentRef, type PlanItem, type Task } from "./orchestrator";
 import { secretDelete, secretGet, secretSet } from "./secrets";
+import { runCliTurn } from "./turns";
 import {
   emptySettings,
   listModels,
@@ -621,13 +623,18 @@ function gitDiff(cwd: string, path: string) {
 type WorktreeCreated =
   { ok: true; path: string; branch: string; repo: string } | { ok: false; error: string };
 
+// Two tasks can start in the same second; a plain timestamp would make the
+// second `git worktree add -b` collide on the branch name and silently fall
+// back to the shared workspace, which defeats the isolation.
+let worktreeSeq = 0;
+
 /** One throwaway branch + checkout per run, so a turn never lands straight on main. */
 function worktreeCreate(cwd: string): WorktreeCreated {
   const top = git(["rev-parse", "--show-toplevel"], cwd);
   if (top.code !== 0) return { ok: false, error: "当前工作区不是 git 仓库，无法创建隔离工作树。" };
   const repo = top.out.trim();
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-  const slug = `run-${stamp}`;
+  const slug = `run-${stamp}-${(++worktreeSeq).toString(36)}${crypto.randomUUID().slice(0, 3)}`;
   const branch = `agentdeck/${slug}`;
   // Kept outside the repo on purpose: a checkout inside the tree makes Vite and
   // tsc watchers fire on every copy of index.html / tsconfig.json, which forces a
@@ -851,6 +858,162 @@ async function detectionWithProviders() {
   return { ...detection, providers };
 }
 
+// ---------------------------------------------------------------------------
+// Task orchestration
+//
+// A goal becomes a handful of tasks; each task runs in its own worktree on
+// whichever installed agent is free. The scheduler itself lives in
+// orchestrator.ts and knows nothing about processes, so everything that needs
+// a CLI (planning prompt, argv, worktree, cancel) is wired up here.
+// ---------------------------------------------------------------------------
+
+/** Sockets that subscribed to task progress, for the push updates below. */
+const taskListeners = new Set<Bun.ServerWebSocket<SocketData>>();
+
+/** Agents whose CLI can be driven headlessly today (ACP agents are per-turn). */
+const CLI_TASK_AGENTS = new Set(["claude", "codex", "cursor"]);
+
+function loadTasks(): Task[] {
+  if (!db) return [];
+  try {
+    db.run(
+      "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    );
+    const row = db.query("SELECT json FROM tasks WHERE id = 1").get() as { json: string } | null;
+    return row ? (JSON.parse(row.json) as Task[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTasks(tasks: Task[]) {
+  if (!db) return;
+  try {
+    db.run(
+      "INSERT INTO tasks (id, json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+      [JSON.stringify(tasks), new Date().toISOString()],
+    );
+  } catch (error) {
+    console.error("agentd: could not save tasks", error);
+  }
+}
+
+async function taskAgents(): Promise<AgentRef[]> {
+  const detection = await detectionWithProviders();
+  return detection.agents
+    .filter(
+      (agent) =>
+        agent.found && agent.wired && agent.auth !== "missing" && CLI_TASK_AGENTS.has(agent.id),
+    )
+    .map((agent) => ({
+      id: agent.id,
+      label: agent.version ? `${agent.name} ${agent.version}` : agent.name,
+    }));
+}
+
+function planPrompt(goal: string) {
+  return [
+    "你是 AgentDeck 的任务规划器。",
+    "把下面的目标拆成 1-6 个可以独立执行的任务，每个任务会交给一个执行器单独跑、各自在自己的工作树里。",
+    "只输出 JSON 数组，不要解释，不要 Markdown 代码块：",
+    '[{"title":"30 字以内的短标题","detail":"给执行器的完整指令，写清上下文和验收标准"}]',
+    "AGENTD_PLAN_V1",
+    "",
+    "目标：",
+    goal,
+  ].join("\n");
+}
+
+function taskPrompt(task: Task) {
+  return [
+    "你在 AgentDeck 里负责一个任务，独立完成它并给出结论。",
+    `总目标：${task.goal}`,
+    `任务：${task.title}`,
+    task.detail,
+    "完成后用几句话说明改了什么、怎么验证的。",
+  ].join("\n\n");
+}
+
+/** Absolute binary for an agent, honoring the AGENTD_BIN_<AGENT> test hook. */
+function cliArgv(agentId: string, args: string[]): string[] {
+  const override = process.env[`AGENTD_BIN_${agentId.toUpperCase()}`]?.trim();
+  const head = override || resolveBinary(args[0]) || args[0];
+  return execArgv([head, ...args.slice(1)]);
+}
+
+async function planGoal(goal: string): Promise<PlanItem[]> {
+  const agents = await taskAgents();
+  if (!agents.length) {
+    throw new Error("本机没有可用执行器：需要已安装、已登录的 claude / codex / cursor-agent");
+  }
+  // Prefer the strongest planner we have, then fall back to whatever is there.
+  const planner =
+    ["claude", "codex", "cursor"]
+      .map((id) => agents.find((agent) => agent.id === id))
+      .find(Boolean) ?? agents[0];
+  const command = buildCommand(
+    { agent: planner.id, text: planPrompt(goal), autoApprove: true } as PromptPayload,
+    workspace,
+  );
+  const result = await runCliTurn({
+    argv: cliArgv(planner.id, command.args),
+    label: planner.label,
+    cwd: workspace,
+    timeoutMs: 180_000,
+  });
+  if (result.error) throw new Error(result.error);
+  return parsePlan(result.text);
+}
+
+const orchestrator = new Orchestrator({
+  agents: taskAgents,
+  plan: planGoal,
+  onChange: () => {
+    const tasks = orchestrator.list();
+    saveTasks(tasks);
+    const message = JSON.stringify({
+      type: "tasks",
+      tasks,
+      planning: orchestrator.planning,
+    });
+    for (const socket of taskListeners) {
+      try {
+        socket.send(message);
+      } catch {
+        taskListeners.delete(socket);
+      }
+    }
+  },
+  run: async (task, agent, signal) => {
+    // Every task gets its own worktree, so two agents running at once cannot
+    // edit each other's files. A failed worktree falls back to the workspace.
+    const tree = worktreeCreate(workspace);
+    if (tree.ok) task.worktree = { path: tree.path, branch: tree.branch };
+    const cwd = tree.ok ? tree.path : workspace;
+    const command = buildCommand(
+      { agent: agent.id, text: taskPrompt(task), autoApprove: true } as PromptPayload,
+      cwd,
+    );
+    try {
+      const result = await runCliTurn({
+        argv: cliArgv(agent.id, command.args),
+        label: agent.label,
+        cwd,
+        signal,
+        timeoutMs: 30 * 60_000,
+      });
+      return { text: result.text, error: result.error };
+    } finally {
+      // A cancelled task should not leave a checkout behind. worktreeRemove
+      // refuses a dirty tree, so unfinished edits stay recoverable.
+      if (signal.aborted && task.worktree) {
+        worktreeRemove(workspace, task.worktree.path, task.worktree.branch);
+      }
+    }
+  },
+});
+
+orchestrator.load(loadTasks());
 const server = Bun.serve<SocketData>({
   hostname: "127.0.0.1",
   port,
@@ -948,6 +1111,44 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
+      if (payload.type === "tasks") {
+        // Register for push updates before answering, so a task that finishes
+        // between the snapshot and the reply is not missed.
+        taskListeners.add(ws);
+        send(ws, { type: "tasks", tasks: orchestrator.list(), planning: orchestrator.planning });
+        return;
+      }
+
+      if (payload.type === "orchestrate") {
+        const goal = String((payload as { goal?: string }).goal ?? "");
+        const autoApprove = (payload as { autoApprove?: boolean }).autoApprove === true;
+        const result = await orchestrator.start(goal, { autoApprove });
+        send(ws, {
+          type: "orchestrate-result",
+          ...result,
+          tasks: orchestrator.list(),
+          planning: orchestrator.planning,
+        });
+        return;
+      }
+
+      if (payload.type === "task-cancel") {
+        const id = String((payload as { id?: string }).id ?? "");
+        const result = orchestrator.cancel(id);
+        send(ws, { type: "task-cancel-result", ...result, tasks: orchestrator.list() });
+        return;
+      }
+
+      if (payload.type === "tasks-clear") {
+        const result = orchestrator.clear();
+        send(ws, {
+          type: "tasks",
+          tasks: orchestrator.list(),
+          planning: orchestrator.planning,
+          ...result,
+        });
+        return;
+      }
       if (payload.type === "git") {
         const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
         try {
@@ -1279,8 +1480,11 @@ const server = Bun.serve<SocketData>({
       }
 
       // Resolve to an absolute path first: a Windows .cmd shim cannot be exec'd
-      // by name, and a GUI-launched app has no shell to expand it.
-      const resolved = resolveBinary(command.args[0]);
+      // by name, and a GUI-launched app has no shell to expand it. The
+      // AGENTD_BIN_<AGENT> hook mirrors the scheduler so mocks work in both paths.
+      const override =
+        process.env[`AGENTD_BIN_${(payload.agent ?? "claude").toUpperCase()}`]?.trim();
+      const resolved = override || resolveBinary(command.args[0]);
       if (resolved) command.args[0] = resolved;
 
       send(ws, { type: "started", agent: command.label, cwd });
@@ -1409,6 +1613,7 @@ const server = Bun.serve<SocketData>({
       }
     },
     close(ws) {
+      taskListeners.delete(ws);
       refusePending(ws);
       ws.data.child?.kill();
       ws.data.child = undefined;
@@ -1431,3 +1636,8 @@ console.log(
     db: Boolean(db),
   }),
 );
+
+// A queued task may be waiting for a busy agent, so retry periodically in
+// addition to the ticks fired when a task starts or finishes.
+void orchestrator.tick();
+setInterval(() => void orchestrator.tick(), 3000);

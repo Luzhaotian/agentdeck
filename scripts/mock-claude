@@ -1,0 +1,3 @@
+#!/bin/sh
+# See mock-claude.ts: a planner/task stand-in for the orchestration probe.
+exec bun "$(dirname "$0")/mock-claude.ts" "$@"

@@ -172,6 +172,17 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - **干净工作区保护。** 关闭时发 `{type:"worktree-remove"}`；只要该工作树的 `git status --porcelain` 非空，sidecar 就拒绝执行，并返回「工作树里还有 N 个未提交的改动（…）。先提交或丢弃，再退出隔离。」，所以一次点击永远不会静默丢掉 Agent 的工作。工作区干净后，才会执行 `worktree remove --force`、`worktree prune` 和 `branch -D`。
 - 已端到端验证：让 Agent 写一个文件，文件只出现在工作树里；重启后会话仍然指向它；工作区脏时退出被拒绝，提交后退出成功。
 
+## 任务编排（把一个目标拆成多个任务）
+
+侧栏解决的是「本机有哪些 Agent」；编排解决的是下一个问题：给一个目标，谁来干、拆成几件、干到哪一步。这一层已经在 sidecar 里跑通，界面入口还没接。
+
+- **协议**：`{"type":"orchestrate","goal":"…","autoApprove":true}` 发起，先订阅 `{"type":"tasks"}` 收进度；`{"type":"task-cancel","id"}` 取消单个任务，`{"type":"tasks-clear"}` 清掉已结束的。任务列表存进 `tasks` 表，重启后恢复（上次停在 running 的任务会重新排队）。
+- **规划**：挑一个能用的执行器（优先 claude → codex → cursor），用带 `AGENTD_PLAN_V1` 标记的提示词要求只输出 `[{"title","detail"}]`。模型把 JSON 包在说明文字或代码块里也能解析：取最外层数组、逐条校验 `title`/`detail`。规划器失败（没装、没登录、没返回 JSON）时退化成「一个任务 = 整个目标」并注明原因，不会把目标丢掉。
+- **派发**：`daemon/src/orchestrator.ts` 只持有队列，不认识进程；提示词、argv、工作树、取消都由 `daemon/src/index.ts` 注入。默认全局同时 2 个任务（`AGENTD_MAX_PARALLEL`）、每个执行器同时 1 个（`AGENTD_AGENT_PARALLEL`）；只在已安装、已接入且 `auth !== "missing"` 的 CLI 执行器之间分配，按当前运行数最少优先，所以活儿会摊开而不是全压第一个。
+- **隔离**：每个任务用自己的 git worktree（`agentdeck/run-…` 分支，含序号与随机后缀，两个任务同一秒启动也不会撞分支），两个任务同时改文件不会互相踩。取消或失败时清理那棵干净的工作树；有未提交改动就留着。
+- **无人值守必须显式打开自动批准**：`autoApprove` 为假时 `orchestrate` 直接拒绝并说明原因 —— headless 执行器没有回合中途弹权限的通道。
+- **真机验证**（`npm run orchestrator:probe`，mock 执行器）：3 个任务分给 2 个执行器、并发 2；逐条 `done`，每棵工作树都真实存在；重启后从 sqlite 恢复；取消运行中的任务 → `cancelled`，子进程被杀、干净工作树被移除。
+- **还没做**：界面里的任务看板；把任务分支合并回主干的入口；ACP 的 `session/load`（目前每个任务都是新会话）。
 ## 审批
 
 这里有两种不同的情况，而只有其中一种能在执行途中回答。
@@ -554,4 +565,5 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 10. ~~基于 `session/request_permission` 的审批总线：窗口里的卡片，在第二条 socket 上回答，超时或关窗即拒绝。~~（仅 ACP Agent；CLI 后端仍需 `canUseTool`。）
 11. ~~Qoder/OpenCode 的 ACP 适配器（`initialize` → `session/new` → `session/prompt`，`session/update` 事件）。~~
 12. ~~设置面板：API Key 直连国内外任意 OpenAI / Anthropic 兼容模型，含自定义 Base URL 与自定义模型 id。~~
-13. Homebrew cask。签名 / 公证 / staple 的工作流已经就绪（见「签名与公证」），配好 Apple 凭据并发一个新 tag 即可。
+13. ~~任务编排：目标 → 规划器拆任务 → 队列按可用性分配到各执行器，每任务独立 worktree，可取消、可持久化。~~（协议已通，界面待接。）
+14. Homebrew cask。签名 / 公证 / staple 的工作流已经就绪（见「签名与公证」），配好 Apple 凭据并发一个新 tag 即可。

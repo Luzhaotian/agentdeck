@@ -235,6 +235,17 @@ The gear at the bottom of the sidebar (present in collapsed mode too) opens Sett
 - **What API mode cannot do.** It is chat-only — no file reads/writes, no command execution, no approval cards. Switch back to a CLI executor to change code; the UI says so explicitly.
 - **Cancel and errors.** Stop maps to `AbortController.abort()` for API turns. A non-2xx response shows the status and the first 300 characters of the body in the bubble, and a stream that ends with no text raises an explicit error instead of leaving an empty answer.
 
+## Task orchestration
+
+The sidebar answers *which agents exist on this machine*. Orchestration answers the next question: given a goal, who does the work, how is it split, and where does it run? The layer works in the sidecar today; the UI entry point is not wired yet.
+
+- **Protocol**: send `{"type":"orchestrate","goal":"…","autoApprove":true}`, subscribe with `{"type":"tasks"}`, cancel one task with `{"type":"task-cancel","id"}`, drop finished ones with `{"type":"tasks-clear"}`. Tasks persist in the `tasks` table; a task that was running when the daemon died is queued again.
+- **Planning**: one usable agent (claude → codex → cursor) is asked, with an `AGENTD_PLAN_V1` marker, to answer only `[{"title","detail"}]`. JSON wrapped in prose or fences still parses (outermost array, every item validated). If planning fails — missing CLI, not logged in, no JSON — the goal degrades to a single task with the reason attached instead of being dropped.
+- **Dispatch**: `daemon/src/orchestrator.ts` holds only the queue and knows nothing about processes; prompts, argv, worktrees and cancellation are injected from `daemon/src/index.ts`. Defaults are two tasks at a time (`AGENTD_MAX_PARALLEL`) and one per agent (`AGENTD_AGENT_PARALLEL`), across installed, wired agents whose `auth` is not `missing`, least-loaded first, so work spreads out instead of piling onto the first agent.
+- **Isolation**: every task gets its own git worktree on an `agentdeck/run-…` branch (timestamp plus sequence and random suffix, so two tasks starting in the same second do not collide). Cancelled or failed tasks lose their worktree only when it is clean; uncommitted edits stay.
+- **Unattended runs need the opt-in**: `orchestrate` refuses when `autoApprove` is false — headless CLIs have no mid-turn permission channel.
+- **Verified end to end** (`npm run orchestrator:probe`, mock CLIs): three tasks, two agents, concurrency 2, every task `done` in its own existing worktree; the list survives a restart; cancelling a running task marks it `cancelled`, kills the child and removes the clean worktree.
+- **Not done yet**: the task board in the UI, merging task branches back into main, and ACP `session/load` (each task is a fresh session).
 ## One window, one agentd
 
 Three things guarantee a database only ever has one writer:
@@ -548,4 +559,5 @@ Two gotchas worth knowing:
 10. ~~Approval bus over `session/request_permission`: a card in the window, answered on a second socket, refused on timeout or close.~~ (ACP agents only; the CLI backends still need `canUseTool`.)
 11. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
 12. ~~Settings pane: API-key access to any OpenAI/Anthropic-compatible model, with a custom base URL and custom model ids.~~
-13. Homebrew cask. The signing / notarization / stapling pipeline is in place (see *Code signing*); it needs the Apple secrets and a fresh tag.
+13. ~~Task orchestration: goal → planner → queue dispatched across the available agents, one worktree per task, cancellable and persisted.~~ (Protocol works; UI pending.)
+14. Homebrew cask. The signing / notarization / stapling pipeline is in place (see *Code signing*); it needs the Apple secrets and a fresh tag.
