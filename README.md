@@ -45,11 +45,11 @@ npm run daemon:build   # 编译 sidecar 到 src-tauri/binaries/agentd-<triple>�
 npm run tauri dev      # 编译 Rust 并打开原生窗口
 ```
 
-窗口出现后左下角显示 `agentd 0.2.5`、侧栏列出发掘到的执行器，就说明 sidecar 起来了。想确认 sidecar 本身，也可以单独看它：
+窗口出现后左下角显示 `agentd 0.2.6`、侧栏列出发掘到的执行器，就说明 sidecar 起来了。想确认 sidecar 本身，也可以单独看它：
 
 ```bash
 npm run daemon:dev     # 前台跑 sidecar，打印 {"event":"listening","port":…,"token":…}
-curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.5","db":true}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.6","db":true}
 ```
 
 ### 启动前 / 卡住时检查
@@ -116,7 +116,7 @@ docs: 补充 Windows 上的安装步骤
 | `chore` | 杂项（发版、脚手架） |
 | `revert` | 回滚 |
 
-规则写在 `commitlint.config.mjs` 里：type 必须是上表之一（小写），描述必须含中文（发版号 `chore(release): v0.2.5` 例外），以 `。` 结尾会被拒，标题最多 100 字。
+规则写在 `commitlint.config.mjs` 里：type 必须是上表之一（小写），描述必须含中文（发版号 `chore(release): v0.2.6` 例外），以 `。` 结尾会被拒，标题最多 100 字。
 
 ### 两个钩子
 
@@ -168,7 +168,10 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 
 ## 导入本机历史
 
-侧栏「引入其他 Agent 的上下文」下面的「导入本机历史」按钮，读取这个工作区里已经被别的 CLI 写下的对话，导入成一个普通的 AgentDeck 会话 —— 之后可以接着在这里说下一句，而不是回终端里复制粘贴。按钮右侧显示可导入的份数（窗口起来后自动刷新，之后每 2 分钟一次）。
+侧栏「引入其他 Agent 的上下文」下面的「导入本机历史」按钮，读取这个工作区里已经被别的 CLI 写下的对话。按钮右侧显示可导入的份数（窗口起来后自动刷新，之后每 2 分钟一次）。弹窗底部有两个动作：
+
+- **导入为会话**：变成普通的 AgentDeck 会话 —— 之后可以接着在这里说下一句，而不是回终端里复制粘贴。
+- **带进当前会话**：不新建会话，只把记录压缩成一份交接摘要挂到当前会话（和「交接」是同一条链路），下一轮请求生效。侧栏不会多出一行：这份记录以 `hidden` 会话存在，仅用于解析标题和摘要；在右侧面板的「交接记录」里移除时，会连同这份隐藏记录一起清掉。
 
 - **三个来源，都是只读。** `~/.claude/projects/<slug>/*.jsonl`、`~/.codex/sessions/**/rollout-*.jsonl`（按 `session_meta.payload.cwd` 过滤，只取属于当前工作区的）、`~/.cursor/projects/<slug>/agent-transcripts/*.txt`。`AGENTD_HISTORY_ROOT` 可以把这个根换掉（测试与第二套隔离实例用）。
 - **目录名编码不一样。** Claude Code 把 `/Users/me/repo` 存成 `-Users-me-repo`（前面带一个横线），Cursor 存成 `Users-me-repo`（不带）。所以 `history.ts` 里是 `claudeSegment()` 与 `cursorSegment()` 两个函数，不是共用一个 slug；一开始共用，真实数据一条都找不到。
@@ -210,7 +213,7 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - **看板**：按目标分组，每行是「状态 + 标题 + 执行器 + 分支」，点开看任务说明、执行器返回的正文和错误。运行中和排队中的行有「取消」，已完成未合并的行有「合并回主干」，已合并的显示徽标，失败或取消留下的工作树有「清理工作树」。底部「清空已结束」把终态任务从列表里去掉。
 - **合并回主干**：要求主工作区干净（有未提交改动就拒绝并在提示里说明），然后 `git merge --no-ff` 合进当前分支；冲突时 `git merge --abort` 回滚并报错，不会把仓库留在半个合并里。成功后删掉工作树与 `agentdeck/run-*` 分支，行上的分支引用也清掉。
 - **失败保留工作树**：失败或取消不删有改动的树，方便看清这一轮到底改了什么；确认不需要了再点「清理工作树」。
-- **还没做**：ACP 的 `session/load`（目前每个任务都是新会话）。
+- **会话不会跨任务复用**：编排里每个任务仍然新起进程与新会话，本轮只给交互式 ACP 会话做了 `session/load`（见下文）。
 ## 审批
 
 ACP Agent 和 Claude Code CLI 都能在一轮执行途中弹出一张卡片，等你回答再继续。Codex 与 Cursor Agent 目前还只有输入框里的全局开关。
@@ -257,6 +260,7 @@ ACP Agent 会在执行途中发 `session/request_permission`，这是一对请�
 ```
 initialize            -> protocolVersion, agentCapabilities, agentInfo
 session/new {cwd}     -> sessionId
+session/load {sessionId, cwd} -> sessionId (resume the previous turn's session)
 session/prompt {sessionId, prompt:[{type:"text",text}]} -> {stopReason}
 session/update        <- agent_message_chunk / tool_call (streamed into the chat)
 session/request_permission <- answered by the window (a card) or by 自动批准
@@ -265,11 +269,13 @@ session/cancel        -> stop the turn
 
 因为 `session/request_permission` 是一对真正的请求/响应，审批决定能在执行途中真正传回 ACP Agent：请求会变成窗口里的卡片（见 [审批](#user-content-审批)），而打开「自动批准」时则由守护进程自己回答。Claude Code 通过它的 MCP 审批工具达到同样的效果。
 
-守护进程处理一轮时，总是新起一个 Agent 进程和一次新的 `session/new`，然后把组装好的 prompt（会话记录 + 交接 + 当前输入）一次发过去。这样行为与 CLI 适配器保持一致，代价是暂时还没有复用 Agent 自己的会话记忆；`session/load` 是后续工作。
+每一轮都会新起一个 Agent 进程（CLI 与 ACP 一致），所以守护进程记住「某个 Deck 会话 + 执行器 + cwd」上一次拿到的 ACP `sessionId`，下一轮握手后先发 `session/load`；成功就接着同一个 ACP 会话，失败（Agent 不支持，或新进程已经不认这个 id）就回落到 `session/new`，并往聊天里写一行「上一轮的 ACP 会话已不存在，这一轮新开了一个。」—— 不会假装还带着上下文。
+
+缓存只在内存里（守护进程重启后从 `session/new` 开始），因为 ACP 会话 id 的生命周期由 Agent 决定。测试见 `tests/acp-session.test.ts`：第二轮回「已恢复上一轮会话。」，换个 Deck 会话不会串；删掉 mock 的状态文件后回落那次也会明确提示。
 
 在没装 Qoder/OpenCode 的情况下完成的验证：
 
-- `scripts/mock-acp-agent.ts` 实现了服务端的最小集合（`session/update` 分片、一个权限请求、`session/cancel`）。
+- `scripts/mock-acp-agent.ts` 实现了服务端的最小集合（`session/update` 分片、一个权限请求、`session/cancel`、`session/load`；`MOCK_ACP_STATE` 把会话 id 落到文件，用来模拟「跨进程还记得」的 Agent）。
 - `bun scripts/acp-selfcheck.ts` 通过真实客户端驱动它：批准 → `end_turn` + `权限已允许`；拒绝 → `refusal` + `权限被拒绝`。
 - `bun scripts/approval-probe.ts` 对着运行中的 sidecar 驱动审批总线：允许、拒绝，以及两个会话同时挂起、按 session id 分别回答（CI 在 macOS 和 Linux 上跑它）。
 - sidecar 接受 `AGENTD_BIN_<AGENT>` 作为测试钩子（`AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`），所以即使没装 CLI，整个应用也能跑一轮 ACP。
@@ -410,10 +416,10 @@ Windows 的 SmartScreen 是另一套凭据（OV/EV 证书或 Azure Trusted Signi
 ```bash
 # Apple Silicon
 curl -fsSL -o /tmp/AgentDeck.dmg \
-  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_aarch64.dmg
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.6/AgentDeck_0.2.6_aarch64.dmg
 # Intel
 # curl -fsSL -o /tmp/AgentDeck.dmg \
-#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_x64.dmg
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.6/AgentDeck_0.2.6_x64.dmg
 
 hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
 cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
@@ -427,15 +433,15 @@ open -a /Applications/AgentDeck.app
 ```bash
 arch=aarch64   # Intel 用 x64
 curl -fsSL -o /tmp/AgentDeck.tar.gz \
-  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_${arch}.app.tar.gz"
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.6/AgentDeck_${arch}.app.tar.gz"
 mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
 xattr -dr com.apple.quarantine /Applications/AgentDeck.app
 open -a /Applications/AgentDeck.app
 ```
 
-Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.5_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO <release>/AgentDeck_0.2.5_amd64.deb && sudo dpkg -i AgentDeck_0.2.5_amd64.deb`。Windows 用 PowerShell：`Invoke-WebRequest -Uri <release>/AgentDeck_0.2.5_x64-setup.exe -OutFile AgentDeck-setup.exe`，然后运行安装包。
+Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.6_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO <release>/AgentDeck_0.2.6_amd64.deb && sudo dpkg -i AgentDeck_0.2.6_amd64.deb`。Windows 用 PowerShell：`Invoke-WebRequest -Uri <release>/AgentDeck_0.2.6_x64-setup.exe -OutFile AgentDeck-setup.exe`，然后运行安装包。
 
-> 上面的版本号需要和实际 tag 一致；可以先把 `v0.2.5` 换成最新 tag（`curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`）。未签名版本即使走 curl 也过不了 Gatekeeper，所以第 2 步的 `xattr` 不能省。
+> 上面的版本号需要和实际 tag 一致；可以先把 `v0.2.6` 换成最新 tag（`curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`）。未签名版本即使走 curl 也过不了 Gatekeeper，所以第 2 步的 `xattr` 不能省。
 
 另外 **Apple Silicon 必须下载 `aarch64.dmg`**：`x64.dmg` 里是纯 `x86_64` 二进制，依赖 Rosetta 2，没装 Rosetta 时进程会静默退出、不显示窗口。Windows 则点「更多信息 → 仍要运行」。
 
@@ -457,16 +463,16 @@ brew upgrade --cask agentdeck   # 跟随后续 tag
 curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
 
 # 或锁定版本
-curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.5 bash
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.6 bash
 ```
 
 脚本按 CPU 自动挑 `aarch64.dmg` / `x64.dmg`；`/Applications` 不可写时会用 `sudo`。
 
 - **发布说明放在 `RELEASE_NOTES.md`。** workflow 通过 `actions/github-script` 渲染它（只替换 `{{tag}}` 占位符），再把结果交给 `tauri-action`，这样发布说明就能像普通文件一样编辑。
-- **预发布由标签决定**：标签里带连字符（`v0.2.5-rc1`、`v0.3.0-beta.2`）会被标记为 *Pre-release*；纯 `v1.2.3` 则是正式发布。要把一个构建转正，不需要改 workflow。
+- **预发布由标签决定**：标签里带连字符（`v0.2.6-rc1`、`v0.3.0-beta.2`）会被标记为 *Pre-release*；纯 `v1.2.3` 则是正式发布。要把一个构建转正，不需要改 workflow。
 
 ```bash
-git tag v0.2.5 && git push origin v0.2.5     # 触发四个目标的发布任务
+git tag v0.2.6 && git push origin v0.2.6     # 触发四个目标的发布任务
 ```
 
 ## 上架 Homebrew cask
@@ -503,7 +509,7 @@ brew install --cask luzhaotian/agentdeck/agentdeck
 cask "agentdeck" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.2.5"
+  version "0.2.6"
   sha256 arm:   "6edc41bd…",
          intel: "f90a4563…"
 
@@ -542,7 +548,7 @@ end
 - `sha256` 两个值由 [scripts/update-cask.mjs](scripts/update-cask.mjs) 从 GitHub Releases API 里直接读 `digest`（`sha256:…`），不需要下载 40+ MB 的 DMG。
 - `app "AgentDeck.app"` 是唯一需要的 artifact stanza；`zap trash` 覆盖数据库、钥匙串之外的缓存、偏好、WebKit 数据。
 - 还没公证，所以 cask 里带一段 `caveats`，`brew install` 结束时会直接打印 `xattr -dr com.apple.quarantine` 的处理办法；README 里也写了一遍。等签名公证完成后删掉这段。
-- **发版自动同步 cask**：`release.yml` 末尾有一个 `cask` job，只有配了 `TAP_TOKEN`（能推 tap 仓库的 fine-grained token）才会跑 —— clone tap、跑 `scripts/update-cask.mjs "${GITHUB_REF_NAME}"`、有 diff 才 commit+push。没配 token 时整个 job 打印一行然后退出，fork 不会红。手动补跑：`node scripts/update-cask.mjs v0.2.5 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`。
+- **发版自动同步 cask**：`release.yml` 末尾有一个 `cask` job，只有配了 `TAP_TOKEN`（能推 tap 仓库的 fine-grained token）才会跑 —— clone tap、跑 `scripts/update-cask.mjs "${GITHUB_REF_NAME}"`、有 diff 才 commit+push。没配 token 时整个 job 打印一行然后退出，fork 不会红。手动补跑：`node scripts/update-cask.mjs v0.2.6 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`。
 - 官方提交前自测：`brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`。
 
 ### 上官方 `homebrew/cask` 的完整清单

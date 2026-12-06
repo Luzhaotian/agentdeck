@@ -45,11 +45,11 @@ npm run daemon:build   # compile the sidecar into src-tauri/binaries/agentd-<tri
 npm run tauri dev      # build Rust and open the native window
 ```
 
-When the window appears, the bottom-left corner shows `agentd 0.2.5` and the sidebar lists the executors it found; that means the sidecar is up. To inspect the sidecar on its own:
+When the window appears, the bottom-left corner shows `agentd 0.2.6` and the sidebar lists the executors it found; that means the sidecar is up. To inspect the sidecar on its own:
 
 ```bash
 npm run daemon:dev     # runs the sidecar in the foreground and prints {"event":"listening","port":…,"token":…}
-curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.5","db":true}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.6","db":true}
 ```
 
 ### Before starting, and when it looks stuck
@@ -116,7 +116,7 @@ docs: 补充 Windows 上的安装步骤
 | `chore` | Housekeeping (releases, scaffolding) |
 | `revert` | Reverting a commit |
 
-The rules live in `commitlint.config.mjs`: the type must be one of the above (lower-case), the description must contain Chinese (release tags such as `chore(release): v0.2.5` are exempt), a trailing `。` is rejected, and the header is limited to 100 characters.
+The rules live in `commitlint.config.mjs`: the type must be one of the above (lower-case), the description must contain Chinese (release tags such as `chore(release): v0.2.6` are exempt), a trailing `。` is rejected, and the header is limited to 100 characters.
 
 ### Two hooks
 
@@ -168,7 +168,10 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 
 ## Importing local history
 
-The 「导入本机历史」 button under 「引入其他 Agent 的上下文」 reads the transcripts the other CLIs already wrote for this workspace and turns each one into a normal AgentDeck session, so you can say the next sentence here instead of going back to a terminal. The button shows how many are importable; the count is fetched once the deck is live and refreshed every two minutes.
+The 「导入本机历史」 button under 「引入其他 Agent 的上下文」 reads the transcripts the other CLIs already wrote for this workspace. The button shows how many are importable; the count is fetched once the deck is live and refreshed every two minutes. The dialog offers two actions:
+
+- **导入为会话** turns each transcript into a normal AgentDeck session, so you can say the next sentence here instead of going back to a terminal.
+- **带进当前会话** creates no session: the transcript is compressed into a handoff summary attached to the session that is open right now (the same path as 「交接」), effective on the next turn. The sidebar gains no row — the record lives as a `hidden` session used only to resolve the title and the summary, and removing the handoff in the context pane deletes it too.
 
 - **Three sources, all read-only.** `~/.claude/projects/<slug>/*.jsonl`, `~/.codex/sessions/**/rollout-*.jsonl` (filtered by `session_meta.payload.cwd` so only this workspace matches) and `~/.cursor/projects/<slug>/agent-transcripts/*.txt`. `AGENTD_HISTORY_ROOT` swaps the root for tests and second isolated instances.
 - **The two directory encodings differ.** Claude Code stores `/Users/me/repo` as `-Users-me-repo` (leading dash), Cursor stores `Users-me-repo` (no dash). `history.ts` therefore has `claudeSegment()` and `cursorSegment()`; sharing one slug found nothing in real data.
@@ -243,6 +246,7 @@ The switch is deliberately not persisted: a fresh launch is always back to off, 
 ```
 initialize            -> protocolVersion, agentCapabilities, agentInfo
 session/new {cwd}     -> sessionId
+session/load {sessionId, cwd} -> sessionId (resume the previous turn's session)
 session/prompt {sessionId, prompt:[{type:"text",text}]} -> {stopReason}
 session/update        <- agent_message_chunk / tool_call (streamed into the chat)
 session/request_permission <- answered by the window (a card) or by 自动批准
@@ -251,11 +255,13 @@ session/cancel        -> stop the turn
 
 Because `session/request_permission` is a real request/response, an approval decision can reach an ACP agent mid-turn: the request becomes a card in the window (see [Approvals](#approvals)), and with 自动批准 on the daemon answers it itself instead. Claude Code gets the same outcome through its MCP permission tool.
 
-A daemon turn always starts a fresh agent process and a fresh `session/new`, then sends the composed prompt (session transcript + handoffs + input). That keeps behaviour identical to the CLI adapters, at the cost of not reusing the agent's own session memory yet; `session/load` is the follow-up.
+Every turn still starts a fresh agent process (same as the CLI adapters), so the daemon remembers the ACP `sessionId` for a given deck session + executor + cwd and asks `session/load` first; when the agent supports it the next turn continues the same ACP session, and when it fails (unsupported, or the new process no longer knows the id) it falls back to `session/new` and writes 「上一轮的 ACP 会话已不存在，这一轮新开了一个。」 into the chat — it never pretends the context survived.
+
+The cache is in memory only (a daemon restart starts from `session/new`) because the ACP session id lifetime belongs to the agent. Covered by `tests/acp-session.test.ts`: the second turn replies 「已恢复上一轮会话。」, another deck session does not inherit it, and deleting the mock's state file makes the fallback say so.
 
 Verified without Qoder/OpenCode installed:
 
-- `scripts/mock-acp-agent.ts` implements just enough of the server side (`session/update` chunks, a permission request, `session/cancel`).
+- `scripts/mock-acp-agent.ts` implements just enough of the server side (`session/update` chunks, a permission request, `session/cancel`, `session/load`; `MOCK_ACP_STATE` persists session ids to a file so an agent that remembers across processes can be simulated).
 - `bun scripts/acp-selfcheck.ts` drives it through the real client: approval granted → `end_turn` + `权限已允许`; approval refused → `refusal` + `权限被拒绝`.
 - `bun scripts/approval-probe.ts` drives the approval bus through a running sidecar: allow, refuse, and two turns parked at once answered by session id (CI runs it on macOS and Linux).
 - The sidecar accepts `AGENTD_BIN_<AGENT>` as a test hook (`AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`), so the whole app can run an ACP turn even when the CLI is missing.
@@ -284,7 +290,7 @@ The sidebar answers *which agents exist on this machine*. Orchestration answers 
 - **Board**: grouped by goal; each row is status + title + agent + branch, and expands to the task brief, the agent's text and any error. Queued/running rows offer 取消, finished-but-unmerged rows offer 合并回主干, merged rows show a badge, and failed runs keep their worktree until 清理工作树 is pressed.
 - **Merging back**: refuses a dirty main workspace (the toast says why), then `git merge --no-ff` into the current branch; a conflict is aborted and reported, so the repo is never left half-merged. On success the worktree and the `agentdeck/run-*` branch are deleted and the row stops advertising a branch that no longer exists.
 - **Failures keep their changes**: a failed or cancelled run only loses its worktree when it is clean, so the edits stay inspectable; 清理工作树 is the explicit way to throw them away.
-- **Not done yet**: ACP `session/load` (each task is a fresh session).
+- **Sessions are not reused across tasks**: orchestration still spawns a fresh process and session per task; `session/load` landed for interactive ACP sessions only (see below).
 ## One window, one agentd
 
 Three things guarantee a database only ever has one writer:
@@ -410,10 +416,10 @@ No browser needed, and the quarantine flag is cleared in the same step:
 ```bash
 # Apple Silicon
 curl -fsSL -o /tmp/AgentDeck.dmg \
-  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_aarch64.dmg
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.6/AgentDeck_0.2.6_aarch64.dmg
 # Intel
 # curl -fsSL -o /tmp/AgentDeck.dmg \
-#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_x64.dmg
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.6/AgentDeck_0.2.6_x64.dmg
 
 hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
 cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
@@ -427,15 +433,15 @@ Or install straight from the `.app.tar.gz` (smaller download, you create the dir
 ```bash
 arch=aarch64   # x64 on Intel
 curl -fsSL -o /tmp/AgentDeck.tar.gz \
-  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_${arch}.app.tar.gz"
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.6/AgentDeck_${arch}.app.tar.gz"
 mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
 xattr -dr com.apple.quarantine /Applications/AgentDeck.app
 open -a /Applications/AgentDeck.app
 ```
 
-Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.5_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`, or `sudo dpkg -i` the `.deb`. Windows (PowerShell): `Invoke-WebRequest -Uri <release>/AgentDeck_0.2.5_x64-setup.exe -OutFile AgentDeck-setup.exe`, then run it.
+Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.6_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`, or `sudo dpkg -i` the `.deb`. Windows (PowerShell): `Invoke-WebRequest -Uri <release>/AgentDeck_0.2.6_x64-setup.exe -OutFile AgentDeck-setup.exe`, then run it.
 
-> The `v0.2.5` above must match the tag you want; resolve the current one with `curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`. The `xattr` step is still required: an unsigned build fails Gatekeeper even when fetched with curl.
+> The `v0.2.6` above must match the tag you want; resolve the current one with `curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`. The `xattr` step is still required: an unsigned build fails Gatekeeper even when fetched with curl.
 
 ### Homebrew
 
@@ -455,16 +461,16 @@ Official `homebrew/cask` is still out of reach (see “Publishing a Homebrew cas
 curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
 
 # or pin a release
-curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.5 bash
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.6 bash
 ```
 
 It picks `aarch64.dmg` / `x64.dmg` from the CPU and uses `sudo` only if `/Applications` is not writable.
 
 - **Release notes live in `RELEASE_NOTES.md`.** The workflow renders it through `actions/github-script` (only the `{{tag}}` placeholder is substituted) and passes the result to `tauri-action`, so the notes can be edited like any other file.
-- **Pre-release is derived from the tag**: a tag containing a hyphen (`v0.2.5-rc1`, `v0.3.0-beta.2`) is marked *Pre-release*; a plain `v1.2.3` is a normal release. Nothing to change in the workflow to promote a build.
+- **Pre-release is derived from the tag**: a tag containing a hyphen (`v0.2.6-rc1`, `v0.3.0-beta.2`) is marked *Pre-release*; a plain `v1.2.3` is a normal release. Nothing to change in the workflow to promote a build.
 
 ```bash
-git tag v0.2.5 && git push origin v0.2.5     # triggers the release job for all four targets
+git tag v0.2.6 && git push origin v0.2.6     # triggers the release job for all four targets
 ```
 
 ## Publishing a Homebrew cask
@@ -501,7 +507,7 @@ brew install --cask luzhaotian/agentdeck/agentdeck
 cask "agentdeck" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.2.5"
+  version "0.2.6"
   sha256 arm:   "6edc41bd…",
          intel: "f90a4563…"
 
@@ -540,7 +546,7 @@ Notes:
 - Both `sha256` values come from [scripts/update-cask.mjs](scripts/update-cask.mjs), which reads the `digest` field GitHub reports for each uploaded asset — no 40 MB download.
 - `app "AgentDeck.app"` is the only artifact stanza needed. `zap trash` covers the database plus caches, preferences and WebKit data.
 - The build is not notarized, so the cask carries a `caveats` block: `brew install` prints the `xattr -dr com.apple.quarantine` hint, and the README repeats it. Delete the block once signing lands.
-- **The cask is bumped on release**: the `cask` job at the end of `release.yml` runs only when `TAP_TOKEN` (a fine-grained token that can push the tap) exists — it clones the tap, runs `scripts/update-cask.mjs "${GITHUB_REF_NAME}"` and commits only if something changed. Without the token the job prints one line and exits, so forks stay green. To do it by hand: `node scripts/update-cask.mjs v0.2.5 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`.
+- **The cask is bumped on release**: the `cask` job at the end of `release.yml` runs only when `TAP_TOKEN` (a fine-grained token that can push the tap) exists — it clones the tap, runs `scripts/update-cask.mjs "${GITHUB_REF_NAME}"` and commits only if something changed. Without the token the job prints one line and exits, so forks stay green. To do it by hand: `node scripts/update-cask.mjs v0.2.6 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`.
 - Test locally before submitting: `brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`.
 
 ### Checklist for official `homebrew/cask`
