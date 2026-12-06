@@ -1043,8 +1043,11 @@ function mergeTask(id: string): { ok: boolean; error?: string } {
 
   // The branch is in; the checkout is disposable now unless it still holds
   // uncommitted work (worktreeRemove refuses a dirty tree).
-  worktreeRemove(workspace, task.worktree.path, branch);
+  const removed = worktreeRemove(workspace, task.worktree.path, branch);
   task.merged = true;
+  // Only drop the branch from the row when it is really gone; a dirty tree
+  // survives the removal, and the row should keep pointing at those edits.
+  if (removed.ok) task.worktree = undefined;
   orchestrator.touch();
   return { ok: true };
 }
