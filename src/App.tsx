@@ -11,13 +11,17 @@ import type { Agent, Message, Session } from "./data";
 import { agentCatalog, agents } from "./data";
 import { buildPrompt, isQuotaError, messageText } from "./lib/context";
 import {
+  cancelTask,
+  clearFinishedTasks,
   createWorktree,
+  dispatchGoal,
   getDaemonInfo,
   loadAgents,
   loadAppState,
   loadGitState,
   loadProviderModels,
   loadSettings,
+  mergeTask,
   promptDaemon,
   removeWorktree,
   replyPermission,
@@ -25,8 +29,9 @@ import {
   saveSettings,
   ensureDaemonInfo,
   waitForDaemon,
+  watchTasks,
 } from "./lib/daemon";
-import type { DetectedAgent, EnvInfo, PermissionRequest, ProviderConfig } from "./lib/daemon";
+import type { DetectedAgent, EnvInfo, PermissionRequest, ProviderConfig, Task } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -114,6 +119,10 @@ export default function App() {
   const [autoApprove, setAutoApprove] = useState(false);
   // ACP agents stop mid-turn for permission; the turn is parked until answered.
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
+  // Task board: the daemon owns the queue, this window only mirrors it.
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [taskPlanning, setTaskPlanning] = useState(false);
+  const [taskBusy, setTaskBusy] = useState(false);
 
   const cancelRef = useRef<Map<string, () => void>>(new Map());
   const savedRef = useRef<string>("");
@@ -168,6 +177,17 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [refreshDetection]);
+
+  /* ------------------------------------------------------------------- tasks */
+  useEffect(() => {
+    if (!isTauri) return;
+    // A long-lived subscription: reconnects on its own when the sidecar
+    // restarts, so the board heals without a window reload.
+    return watchTasks((list) => {
+      setTasks(list.tasks);
+      setTaskPlanning(list.planning);
+    });
+  }, []);
 
   /* ---------------------------------------------------------------- settings */
   useEffect(() => {
@@ -534,6 +554,49 @@ export default function App() {
     setNotice(`这个会话之后在 ${result.branch} 上运行，主工作区不会被改动`);
   };
 
+  const handleDispatch = async (goal: string) => {
+    if (!goal.trim() || taskBusy) return;
+    setTaskBusy(true);
+    setTaskPlanning(true);
+    const result = await dispatchGoal(goal.trim(), autoApprove);
+    setTaskBusy(false);
+    if (!result?.ok) {
+      setTaskPlanning(false);
+      setNotice(`派发失败：${result?.error ?? "agentd 没有响应"}`);
+      return;
+    }
+    if (result.tasks) setTasks(result.tasks);
+    setTaskPlanning(Boolean(result.planning));
+    setNotice(`已拆成 ${result.tasks?.length ?? 0} 个任务，正在按可用执行器派发。`);
+  };
+
+  const handleCancelTask = (id: string) => {
+    void cancelTask(id).then((result) => {
+      if (!result?.ok) setNotice(`取消失败：${result?.error ?? "agentd 没有响应"}`);
+      else if (result.tasks) setTasks(result.tasks);
+    });
+  };
+
+  const handleMergeTask = (id: string) => {
+    setTaskBusy(true);
+    void mergeTask(id)
+      .then((result) => {
+        if (!result?.ok) {
+          setNotice(`合并失败：${result?.error ?? "agentd 没有响应"}`);
+          return;
+        }
+        if (result.tasks) setTasks(result.tasks);
+        setNotice("已合并回主干，对应工作树和临时分支都清理了。");
+      })
+      .finally(() => setTaskBusy(false));
+  };
+
+  const handleClearTasks = () => {
+    void clearFinishedTasks().then((result) => {
+      if (result?.tasks) setTasks(result.tasks);
+    });
+  };
+
   const cancel = () => {
     const dispose = cancelRef.current.get(activeId);
     if (dispose) {
@@ -871,6 +934,14 @@ export default function App() {
             sessions={sessions}
             onRemoveHandoff={removeHandoff}
             catalog={catalog}
+            tasks={tasks}
+            taskPlanning={taskPlanning}
+            taskBusy={taskBusy}
+            autoApprove={autoApprove}
+            onDispatch={(goal) => void handleDispatch(goal)}
+            onCancelTask={handleCancelTask}
+            onMergeTask={handleMergeTask}
+            onClearTasks={handleClearTasks}
           />
         </div>
       </div>

@@ -1014,6 +1014,41 @@ const orchestrator = new Orchestrator({
 });
 
 orchestrator.load(loadTasks());
+
+/**
+ * Merge one finished task branch back into the workspace. Conflicts abort the
+ * merge rather than leaving the user mid-merge with no UI to resolve it.
+ */
+function mergeTask(id: string): { ok: boolean; error?: string } {
+  const task = orchestrator.list().find((item) => item.id === id);
+  if (!task) return { ok: false, error: "没有这个任务" };
+  if (task.status !== "done") return { ok: false, error: "只有已完成的任务可以合并" };
+  if (task.merged) return { ok: false, error: "这个任务已经合并过了" };
+  if (!task.worktree) return { ok: false, error: "这个任务没有工作树，没有可合并的分支" };
+
+  const dirty = git(["status", "--porcelain"], workspace);
+  if (dirty.code === 0 && dirty.out.trim()) {
+    return { ok: false, error: "主工作区还有未提交改动，先提交或暂存，再合并任务分支。" };
+  }
+
+  const branch = task.worktree.branch;
+  const merge = git(
+    ["merge", "--no-ff", "-m", `merge ${branch}（AgentDeck 任务：${task.title}）`, branch],
+    workspace,
+  );
+  if (merge.code !== 0) {
+    git(["merge", "--abort"], workspace);
+    return { ok: false, error: merge.err.trim().slice(0, 400) || "合并冲突，已回滚" };
+  }
+
+  // The branch is in; the checkout is disposable now unless it still holds
+  // uncommitted work (worktreeRemove refuses a dirty tree).
+  worktreeRemove(workspace, task.worktree.path, branch);
+  task.merged = true;
+  orchestrator.touch();
+  return { ok: true };
+}
+
 const server = Bun.serve<SocketData>({
   hostname: "127.0.0.1",
   port,
@@ -1139,6 +1174,12 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
+      if (payload.type === "task-merge") {
+        const id = String((payload as { id?: string }).id ?? "");
+        const result = mergeTask(id);
+        send(ws, { type: "task-merge-result", ...result, tasks: orchestrator.list() });
+        return;
+      }
       if (payload.type === "tasks-clear") {
         const result = orchestrator.clear();
         send(ws, {

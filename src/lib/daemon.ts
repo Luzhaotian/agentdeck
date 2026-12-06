@@ -114,6 +114,25 @@ export type GitDiff = {
   error?: string;
 };
 
+export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
+export type Task = {
+  id: string;
+  goal: string;
+  title: string;
+  detail: string;
+  agent: string | null;
+  status: TaskStatus;
+  worktree?: { path: string; branch: string };
+  result?: string;
+  error?: string;
+  merged?: boolean;
+  createdAt: number;
+  startedAt?: number;
+  endedAt?: number;
+};
+
+export type TaskList = { tasks: Task[]; planning: boolean };
 export type DetectedAgent = {
   id: string;
   name: string;
@@ -337,6 +356,95 @@ function wsRequest<T>(payload: unknown, expect: string, timeoutMs = 4000): Promi
 }
 
 /** Asks agentd which agent CLIs are actually installed on this machine. */
+/**
+ * Long-lived subscription for the task board: the daemon pushes a fresh list
+ * on every change. It reconnects on its own because the sidecar can restart
+ * underneath the window.
+ */
+export function watchTasks(onChange: (list: TaskList) => void): () => void {
+  let stopped = false;
+  let socket: WebSocket | null = null;
+  let timer: number | null = null;
+
+  const connect = async () => {
+    if (stopped) return;
+    const info = await getDaemonInfo();
+    if (stopped) return;
+    if (!info) {
+      timer = window.setTimeout(() => void connect(), 2500);
+      return;
+    }
+    socket = new WebSocket(
+      `ws://127.0.0.1:${info.port}/ws?token=${encodeURIComponent(info.token)}`,
+    );
+    socket.onopen = () => socket?.send(JSON.stringify({ type: "tasks" }));
+    socket.onmessage = (event) => {
+      try {
+        const data = JSON.parse(String(event.data));
+        if (data?.type !== "tasks") return;
+        onChange({
+          tasks: Array.isArray(data.tasks) ? data.tasks : [],
+          planning: Boolean(data.planning),
+        });
+      } catch {
+        /* ignore malformed frames */
+      }
+    };
+    socket.onclose = () => {
+      socket = null;
+      if (!stopped) timer = window.setTimeout(() => void connect(), 2500);
+    };
+    socket.onerror = () => {
+      try {
+        socket?.close();
+      } catch {
+        /* noop */
+      }
+    };
+  };
+
+  void connect();
+  return () => {
+    stopped = true;
+    if (timer) window.clearTimeout(timer);
+    try {
+      socket?.close();
+    } catch {
+      /* noop */
+    }
+  };
+}
+
+export type OrchestrateResult = { ok: boolean; error?: string; tasks?: Task[]; planning?: boolean };
+
+export async function dispatchGoal(goal: string, autoApprove: boolean) {
+  // Planning spawns a CLI and can legitimately take a couple of minutes.
+  return wsRequest<OrchestrateResult>(
+    { type: "orchestrate", goal, autoApprove },
+    "orchestrate-result",
+    240_000,
+  );
+}
+
+export async function cancelTask(id: string) {
+  return wsRequest<{ ok: boolean; error?: string; tasks?: Task[] }>(
+    { type: "task-cancel", id },
+    "task-cancel-result",
+    10_000,
+  );
+}
+
+export async function mergeTask(id: string) {
+  return wsRequest<{ ok: boolean; error?: string; tasks?: Task[] }>(
+    { type: "task-merge", id },
+    "task-merge-result",
+    60_000,
+  );
+}
+
+export async function clearFinishedTasks() {
+  return wsRequest<{ tasks?: Task[] }>({ type: "tasks-clear" }, "tasks", 10_000);
+}
 export async function loadAgents(): Promise<AgentDetection | null> {
   const reply = await wsRequest<AgentDetection>({ type: "agents" }, "agents", 8000);
   return reply ?? null;

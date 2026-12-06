@@ -20,6 +20,8 @@ export type Task = {
   worktree?: { path: string; branch: string };
   result?: string;
   error?: string;
+  /** Set once the task branch has been merged back into the workspace. */
+  merged?: boolean;
   createdAt: number;
   startedAt?: number;
   endedAt?: number;
@@ -66,6 +68,11 @@ export class Orchestrator {
 
   list(): Task[] {
     return this.tasks;
+  }
+
+  /** Let a caller that changed a task in place (e.g. marked it merged) persist it. */
+  touch() {
+    this.deps.onChange();
   }
 
   async start(
