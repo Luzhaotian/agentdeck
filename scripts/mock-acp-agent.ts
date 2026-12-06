@@ -5,11 +5,33 @@
 //
 // Run it with: bun scripts/mock-acp-agent.ts --acp
 
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+
 const decoder = new TextDecoder();
 let buffer = "";
 let sessionId = "mock-session";
 let pendingPrompt: { id: number; cancelled: boolean } | null = null;
 let permissionWaiter: ((optionId: string | null) => void) | null = null;
+/** Remembers sessions across processes, so session/load can be exercised for real. */
+const stateFile = process.env.MOCK_ACP_STATE ?? "";
+let resumed = false;
+
+function knownSessions(): string[] {
+  if (!stateFile || !existsSync(stateFile)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(stateFile, "utf8"));
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function remember(id: string) {
+  if (!stateFile) return;
+  const all = new Set(knownSessions());
+  all.add(id);
+  writeFileSync(stateFile, JSON.stringify([...all]));
+}
 
 function send(message: unknown) {
   process.stdout.write(JSON.stringify(message) + "\n");
@@ -51,6 +73,7 @@ function askPermission(title: string): Promise<string | null> {
 
 async function runPrompt(id: number, text: string) {
   pendingPrompt = { id, cancelled: false };
+  if (resumed) chunk("已恢复上一轮会话。\n");
   chunk("收到：");
   chunk(text.slice(0, 40));
   // "slow" keeps the turn open so cancellation can be exercised for real.
@@ -98,7 +121,7 @@ function handle(message: any) {
   if (message.method === "initialize") {
     respond(message.id, {
       protocolVersion: 1,
-      agentCapabilities: { loadSession: false, promptCapabilities: { image: false } },
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: false } },
       agentInfo: { name: "mock-acp", version: "0.0.1" },
       authMethods: [],
     });
@@ -106,6 +129,27 @@ function handle(message: any) {
   }
 
   if (message.method === "session/new") {
+    if (stateFile) sessionId = "mock-" + Math.random().toString(16).slice(2, 10);
+    remember(sessionId);
+    respond(message.id, { sessionId });
+    return;
+  }
+
+  if (message.method === "session/load") {
+    const wanted = String(message.params?.sessionId ?? "");
+    // Without MOCK_ACP_STATE nothing is persisted, so a fresh process only knows
+    // the default id: the fallback path stays testable.
+    const known = stateFile ? knownSessions().includes(wanted) : wanted === sessionId;
+    if (!known) {
+      send({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32002, message: "session not found: " + wanted },
+      });
+      return;
+    }
+    sessionId = wanted;
+    resumed = true;
     respond(message.id, { sessionId });
     return;
   }

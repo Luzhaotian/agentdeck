@@ -1,9 +1,10 @@
 // Minimal Agent Client Protocol (ACP) client.
 //
 // ACP is JSON-RPC 2.0 over stdio with one JSON object per line. The client
-// drives the conversation (initialize -> session/new -> session/prompt) and the
-// agent answers with `session/update` notifications, plus its own requests when
-// it needs something from us (`session/request_permission`, `fs/*`).
+// drives the conversation (initialize -> session/load or session/new ->
+// session/prompt) and the agent answers with `session/update` notifications,
+// plus its own requests when it needs something from us
+// (`session/request_permission`, `fs/*`).
 //
 // This module stays transport-only: the daemon decides what to do with the
 // events, and `onPermission` is the single hook where an approval decision has
@@ -196,8 +197,19 @@ export class AcpClient {
     this.send({ jsonrpc: "2.0", method, params });
   }
 
-  /** initialize + session/new; returns the agent's capabilities. */
-  async handshake(cwd: string) {
+  /**
+   * Reopens a session the agent kept from an earlier turn. A fresh process may
+   * not know the id (most agents keep sessions in memory), so the caller has to
+   * be ready to fall back to session/new.
+   */
+  async load(id: string, cwd: string) {
+    const result = await this.request("session/load", { sessionId: id, cwd, mcpServers: [] });
+    this.sessionId = String(result?.sessionId ?? id);
+    return result;
+  }
+
+  /** initialize, then resume `resume` when given and supported, else session/new. */
+  async handshake(cwd: string, resume?: string) {
     const init = await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
@@ -208,10 +220,21 @@ export class AcpClient {
         model: info.version ? `${info.name ?? "ACP"} ${info.version}` : String(info.name),
       });
     }
+
+    if (resume) {
+      try {
+        await this.load(resume, cwd);
+        return { init, resumed: true };
+      } catch {
+        // Not every agent implements session/load, and a session created by a
+        // previous process is usually gone. Start clean and let the caller say so.
+      }
+    }
+
     const created = await this.request("session/new", { cwd, mcpServers: [] });
     this.sessionId = String(created?.sessionId ?? "");
     if (!this.sessionId) throw new Error("agent 没有返回 sessionId");
-    return init;
+    return { init, resumed: false };
   }
 
   async prompt(text: string): Promise<string> {

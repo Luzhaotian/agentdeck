@@ -29,7 +29,7 @@ if (process.argv.includes("--mcp-permission")) {
 }
 
 /** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
-const VERSION = "0.2.5";
+const VERSION = "0.2.6";
 
 type SocketData = {
   authed: boolean;
@@ -167,6 +167,8 @@ type PromptPayload = {
   provider?: unknown;
   /** System prompt sent to API-key providers (CLIs ignore it). */
   system?: string;
+  /** AgentDeck session id, used to resume an ACP session across turns. */
+  session?: string;
 };
 
 type Snapshot = {
@@ -878,6 +880,11 @@ const ACP_AGENTS: Record<string, { bin: string; args: string[]; label: string }>
   qoder: { bin: "qoderclicn", args: ["--acp"], label: "Qoder (ACP)" },
   opencode: { bin: "opencode", args: ["acp"], label: "OpenCode (ACP)" },
 };
+
+// Every ACP turn spawns a fresh agent process, so the only way to keep one
+// conversation is to hand the previous sessionId back through session/load.
+// Keyed by deck session + executor + cwd: a worktree turn is a different cwd.
+const acpSessions = new Map<string, string>();
 
 function readVersion(binaryPath: string) {
   try {
@@ -1705,8 +1712,20 @@ const server = Bun.serve<SocketData>({
         });
         ws.data.acp = client;
 
+        const cacheKey = [payload.session ?? ws.data.owner ?? "", acpSpec.label, cwd].join("|");
+        const previous = acpSessions.get(cacheKey);
+
         try {
-          await client.handshake(cwd);
+          const { resumed } = await client.handshake(cwd, previous);
+          if (previous && !resumed) {
+            // Honest signal: the agent no longer knows that session, so this
+            // turn starts without the earlier ACP context.
+            send(ws, {
+              type: "chunk",
+              text: "\n\n· 上一轮的 ACP 会话已不存在，这一轮新开了一个。\n",
+            });
+          }
+          if (client.sessionId) acpSessions.set(cacheKey, client.sessionId);
           const stop = await client.prompt(String(payload.text ?? ""));
           if (ws.data.cancelled) return;
           if (!streamed) {
