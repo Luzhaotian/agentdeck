@@ -479,6 +479,40 @@ export async function loadProviderModels(provider: ProviderConfig): Promise<Mode
   return wsRequest<ModelList>({ type: "provider-models", provider }, "provider-models", 20_000);
 }
 
+export type HistoryTurn = { role: "user" | "assistant"; text: string };
+
+export type HistorySession = {
+  id: string;
+  agent: "claude" | "codex" | "cursor";
+  title: string;
+  file: string;
+  updatedAt: string;
+  turnCount: number;
+};
+
+export type HistoryThread = HistorySession & { turns: HistoryTurn[] };
+
+/** Lists transcripts Claude Code / Codex / Cursor already wrote for this cwd. */
+export async function loadHistory(cwd?: string): Promise<HistorySession[] | null> {
+  const reply = await wsRequest<{ sessions: HistorySession[] }>(
+    { type: "history", cwd },
+    "history",
+    8000,
+  );
+  return reply?.sessions ?? null;
+}
+
+/** Re-reads one transcript so it can become an AgentDeck session. */
+export async function importHistory(
+  id: string,
+): Promise<{ thread: HistoryThread | null; error?: string } | null> {
+  return wsRequest<{ thread: HistoryThread | null; error?: string }>(
+    { type: "history-import", id },
+    "history-imported",
+    20_000,
+  );
+}
+
 /** Reads the working tree state of the daemon's workspace from git. */
 export async function loadGitState(cwd?: string): Promise<GitState | null> {
   const reply = await wsRequest<{ state: GitState }>({ type: "git", cwd }, "git-state");

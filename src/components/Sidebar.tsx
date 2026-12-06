@@ -4,6 +4,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   FolderGit2,
+  History,
   Layers3,
   Pencil,
   Plus,
@@ -35,6 +36,9 @@ type Props = {
   onSelect: (id: string) => void;
   onNew: (agentId: string) => void;
   onOpenHandoff: () => void;
+  /** Transcripts already on disk for this workspace (Claude Code / Codex / Cursor). */
+  historyCount: number;
+  onOpenHistory: () => void;
   onOpenSettings: () => void;
   /** Renames a session; an empty title is ignored by the caller. */
   onRename: (id: string, title: string) => void;
@@ -59,6 +63,8 @@ export function Sidebar({
   onSelect,
   onNew,
   onOpenHandoff,
+  historyCount,
+  onOpenHistory,
   onOpenSettings,
   onRename,
   onDelete,
@@ -260,6 +266,19 @@ export function Sidebar({
               <Sparkles size={12} />
               引入其他 Agent 的上下文
               <span className="ml-auto text-[9px] text-white/30">全局</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              title="读取本机 Claude Code / Codex / Cursor 在这个工作区写下的对话记录"
+              className="no-drag mt-1.5 flex h-[30px] w-full items-center gap-2 rounded-[9px] border border-[#7fd4c1]/18 bg-[#7fd4c1]/[0.06] px-2.5 text-[11px] text-[#a9e8da] transition hover:border-[#7fd4c1]/32 hover:bg-[#7fd4c1]/[0.11]"
+            >
+              <History size={12} />
+              导入本机历史
+              <span className="ml-auto text-[9px] text-white/30">
+                {historyCount > 0 ? `${historyCount} 份` : "无"}
+              </span>
             </button>
           </>
         )}

@@ -29,6 +29,10 @@ Claude Code 想要跑一条命令时不会直接执行，也不会被静默拒�
 
 `变更` 标签会在 sidecar 的工作区里执行 `git status` / `git diff`：当前分支、领先/落后提交数、逐文件的增删行数，点开一个文件就能看到带颜色的统一 patch。
 
+![导入本机历史：别的 CLI 在这个工作区写下的对话](docs/history.png)
+
+「导入本机历史」把 Claude Code / Codex / Cursor 已经写下的对话读出来（只读），可以多选导入成普通会话，之后接着在这里说下一句；已经导入过的会标上「已导入」，再点只是切过去，不会重复。
+
 ## 快速启动
 
 前置：Node 22+、Bun 1.3+、Rust（stable，`rustup` 装一次即可）、以及至少一个本地 CLI（`claude` / `codex` / `cursor-agent`，没有也能用 API Key 直连）。
@@ -161,6 +165,19 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - **交接。** `交接`（⇧⌘H）打开 `src/components/HandoffDialog.tsx`。导入会把另一个会话的记录挂到当前会话（`session.handoffs`）；切换到另一个 Agent 则会把消息复制进一个新会话并标记 `inheritedFrom`。两种方式最终都进入 `buildPrompt()`（`src/lib/context.ts`）：最近记录上限 14k 字符，每份交接摘要上限 2.6k 字符，因此每一轮都会重新带上相关上下文，而不依赖 CLI 自己的记忆。交接摘要读取的是**那个会话自己的**记录；当前会话只作为历史发送，当前请求只出现一次。
 - **取消。** 停止按钮通过 socket 发送 `{type:"cancel"}`；sidecar 先 `SIGTERM` 子进程，2.5 秒后 `SIGKILL`，回一个 `done{cancelled:true}`；界面追加「已停止这一轮执行。」，同时保留已经收到的部分回答。
 - **额度保护。** 如果 Agent 报出额度或鉴权失败，界面会显示一条带「交接」入口的横幅，而不是静默失败。
+
+## 导入本机历史
+
+侧栏「引入其他 Agent 的上下文」下面的「导入本机历史」按钮，读取这个工作区里已经被别的 CLI 写下的对话，导入成一个普通的 AgentDeck 会话 —— 之后可以接着在这里说下一句，而不是回终端里复制粘贴。按钮右侧显示可导入的份数（窗口起来后自动刷新，之后每 2 分钟一次）。
+
+- **三个来源，都是只读。** `~/.claude/projects/<slug>/*.jsonl`、`~/.codex/sessions/**/rollout-*.jsonl`（按 `session_meta.payload.cwd` 过滤，只取属于当前工作区的）、`~/.cursor/projects/<slug>/agent-transcripts/*.txt`。`AGENTD_HISTORY_ROOT` 可以把这个根换掉（测试与第二套隔离实例用）。
+- **目录名编码不一样。** Claude Code 把 `/Users/me/repo` 存成 `-Users-me-repo`（前面带一个横线），Cursor 存成 `Users-me-repo`（不带）。所以 `history.ts` 里是 `claudeSegment()` 与 `cursorSegment()` 两个函数，不是共用一个 slug；一开始共用，真实数据一条都找不到。
+- **不把噪音当对话。** Claude 的 jsonl 会跳过 `isSidechain`/`isMeta` 记录，并丢掉 slash 命令的包装（`command-name`、`local-command-stdout` 等连内容一起删）；Cursor 的 transcript 有缩进状态机，`[Thinking]` 与 `[Tool call]`/`[Tool result]` 的载荷被丢弃，只有工具调用之后不缩进的那几行才是真回答；`user_query` 这种标签只去标签、保留里面的原话（整块删掉会把用户那一侧全过滤光）。AgentDeck 自己发的 prompt 前面有一段「你正在 AgentDeck 桌面端里执行任务…」，导入时从 `## 当前请求` 之后取。
+- **上限。** 最多 40 份、每份 200 轮、每轮 8000 字符，超过 12MB 的文件直接跳过。
+- **安全。** 记录 id 是 `agent:绝对路径`；读之前会 `resolve` 并检查是否落在上面三个允许根之内，越界一律返回 null —— 这个协议不能变成任意文件读取。
+- **重复导入** 会切到已经导入过的那条会话，不会造出两份；导入不会改动原文件。
+
+验证：Cursor 在这个仓库里跑过一轮，弹窗里列出的就是它（`梳理一下项目`，2 条消息，12 分钟前），导入后侧栏 Cursor 组里出现同名会话、聊天区是真实的架构总结、toast 显示「已导入 1 份记录，共 2 条消息」，重启后仍在。
 
 ## `变更` 标签里的真实 git 变更
 
@@ -298,7 +315,7 @@ npm test                 # 全部用例（bun test tests）
 bun test tests/daemon-tasks.test.ts   # 单个文件
 ```
 
-测试跑的是**真实的 daemon 进程**，不是把模块拆开来的假对象：`startDaemon()` 用 `Bun.spawn` 起 `daemon/src/index.ts`，`AGENTD_PORT=0` 拿随机端口、`AGENTD_DB` 指向临时库、`AGENTD_DATA` 指向临时数据目录（工作树也落在那里），然后通过 stdout 的 `{"event":"listening"}` 握手拿端口和 token，再用 WebSocket 客户端说协议。每个测试文件一套独立数据库，进程退出时删干净。当前 65 个用例，约 15 秒跑完。
+测试跑的是**真实的 daemon 进程**，不是把模块拆开来的假对象：`startDaemon()` 用 `Bun.spawn` 起 `daemon/src/index.ts`，`AGENTD_PORT=0` 拿随机端口、`AGENTD_DB` 指向临时库、`AGENTD_DATA` 指向临时数据目录（工作树也落在那里），然后通过 stdout 的 `{"event":"listening"}` 握手拿端口和 token，再用 WebSocket 客户端说协议。每个测试文件一套独立数据库，进程退出时删干净。当前 69 个用例，约 16 秒跑完。
 
 | 文件 | 覆盖 |
 | --- | --- |
@@ -309,6 +326,7 @@ bun test tests/daemon-tasks.test.ts   # 单个文件
 | `tests/daemon-prompt.test.ts` | mock CLI 的流式输出（started/meta/chunk/done）、工作树覆盖 cwd、同一连接重复提交、取消后子进程真的被杀、401 映射成「先 login」提示 |
 | `tests/daemon-worktree.test.ts` | 一次运行一棵树（在仓库外）、非 git 仓库拒绝、脏树拒绝退出、干净后删除目录与分支、缺 path 报错 |
 | `tests/daemon-tasks.test.ts` | 走 WebSocket 的完整编排：未开自动批准被拒、拆解派发、全部完成、脏工作区拒绝合并、合并后分支消失、清理失败任务的工作树、清空已结束 |
+| `tests/history.test.ts` | 导入本机历史：三个来源的目录编码、slash 命令与 sidechain 过滤、Cursor 的 thinking/tool 载荷剔除、越界 id 拒绝、WS 往返 `history` / `history-import` |
 
 写这些用例时抓到两个真 bug，都已修：快照保存时把 `activeId` 丢了（重启永远打开第一个会话），以及 `appDataDir()` 没有逃生口（测试会把工作树写进真实用户目录）——后者就是 `AGENTD_DATA` 的由来。
 
@@ -630,4 +648,5 @@ npm run tauri build    # macOS: .app/.dmg；Windows: .exe/.msi；Linux: .deb/.Ap
 12. ~~Qoder/OpenCode 的 ACP 适配器（`initialize` → `session/new` → `session/prompt`，`session/update` 事件）。~~
 13. ~~设置面板：API Key 直连国内外任意 OpenAI / Anthropic 兼容模型，含自定义 Base URL 与自定义模型 id。~~
 14. ~~任务编排：目标 → 规划器拆任务 → 队列按可用性分配到各执行器，每任务独立 worktree，可取消、可持久化。~~（daemon 与看板都已接上。）
-15. Homebrew。自建 tap 已通（`homebrew-agentdeck` + `brew install --cask luzhaotian/agentdeck/agentdeck`，发版时 `release.yml` 的 `cask` job 同步版本号与 sha256）；进官方 `homebrew/cask` 还差签名 + 公证（工作流已就绪，见「签名与公证」）与知名度门槛。
+15. ~~导入本机历史：只读解析 Claude Code / Codex / Cursor 的 transcript，导入成可以继续对话的普通会话。~~
+16. Homebrew。自建 tap 已通（`homebrew-agentdeck` + `brew install --cask luzhaotian/agentdeck/agentdeck`，发版时 `release.yml` 的 `cask` job 同步版本号与 sha256）；进官方 `homebrew/cask` 还差签名 + 公证（工作流已就绪，见「签名与公证」）与知名度门槛。

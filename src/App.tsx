@@ -4,6 +4,7 @@ import { ApprovalCard } from "./components/ApprovalCard";
 import { Composer } from "./components/Composer";
 import { ContextPanel } from "./components/ContextPanel";
 import { HandoffDialog, type HandoffMode } from "./components/HandoffDialog";
+import { HistoryDialog } from "./components/HistoryDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
@@ -17,9 +18,11 @@ import {
   discardTask,
   dispatchGoal,
   getDaemonInfo,
+  importHistory,
   loadAgents,
   loadAppState,
   loadGitState,
+  loadHistory,
   loadProviderModels,
   loadSettings,
   mergeTask,
@@ -32,7 +35,14 @@ import {
   waitForDaemon,
   watchTasks,
 } from "./lib/daemon";
-import type { DetectedAgent, EnvInfo, PermissionRequest, ProviderConfig, Task } from "./lib/daemon";
+import type {
+  DetectedAgent,
+  EnvInfo,
+  HistorySession,
+  PermissionRequest,
+  ProviderConfig,
+  Task,
+} from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -124,6 +134,13 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskPlanning, setTaskPlanning] = useState(false);
   const [taskBusy, setTaskBusy] = useState(false);
+  // Transcripts the other CLIs already wrote for this workspace.
+  const [history, setHistory] = useState<HistorySession[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  // Session ids that came from a transcript, so re-importing selects the same one.
+  const [imported, setImported] = useState<Record<string, string>>({});
 
   const cancelRef = useRef<Map<string, () => void>>(new Map());
   const savedRef = useRef<string>("");
@@ -303,6 +320,101 @@ export default function App() {
       catalog[0] ??
       agents[0]
     );
+  };
+
+  const refreshHistory = useCallback(async () => {
+    if (!isTauri) return;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    const list = await loadHistory();
+    if (list) {
+      setHistory(list);
+    } else {
+      setHistory([]);
+      setHistoryError("agentd 没有响应，稍后再试。");
+    }
+    setHistoryLoading(false);
+  }, []);
+
+  const openHistory = () => {
+    setHistoryOpen(true);
+    void refreshHistory();
+  };
+
+  // The sidebar shows how many transcripts are importable, so the count has to
+  // be known before the dialog is opened: refresh once the deck is live, then
+  // occasionally (the other CLIs write new files while we sit here).
+  useEffect(() => {
+    if (!isTauri || !hydrated || daemonDown) return;
+    void refreshHistory();
+    const timer = window.setInterval(() => void refreshHistory(), 120000);
+    return () => window.clearInterval(timer);
+  }, [hydrated, daemonDown, refreshHistory]);
+
+  const clock = (iso: string) => {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return nowTime();
+    return at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  };
+
+  // Turns a transcript the other CLIs wrote into a normal AgentDeck session, so
+  // the user can keep talking to it here instead of retyping the history.
+  const handleHistoryImport = async (keys: string[]) => {
+    const created: Array<{ session: Session; messages: Message[] }> = [];
+    let lastId = "";
+    let total = 0;
+    for (const key of keys) {
+      const reply = await importHistory(key);
+      const thread = reply?.thread ?? null;
+      if (!thread) {
+        setNotice(reply?.error ?? "导入失败：读不到这条记录。");
+        continue;
+      }
+      const meta = usableAgent(thread.agent);
+      const sameId = imported[key];
+      const duplicated =
+        (sameId ? sessions.find((item) => item.id === sameId) : undefined) ??
+        sessions.find((item) => item.agent === thread.agent && item.title === thread.title);
+      if (duplicated) {
+        lastId = duplicated.id;
+        continue;
+      }
+      const session: Session = {
+        ...buildSession(meta),
+        id: "h" + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
+        title: thread.title,
+        agent: thread.agent,
+        model: meta.defaultModel,
+        createdAt: thread.updatedAt,
+        updatedAt: thread.updatedAt,
+      };
+      const transcript: Message[] = thread.turns.map((turn) => ({
+        id: makeId(),
+        role: turn.role,
+        time: clock(thread.updatedAt),
+        blocks: [{ kind: "text", text: turn.text }],
+      }));
+      const lastReply = [...thread.turns].reverse().find((turn) => turn.role === "assistant");
+      session.preview = (lastReply?.text ?? meta.tagline).replace(/\s+/g, " ").slice(0, 60);
+      created.push({ session, messages: transcript });
+      setImported((prev) => ({ ...prev, [key]: session.id }));
+      lastId = session.id;
+      total += transcript.length;
+    }
+    if (created.length > 0) {
+      setSessions((prev) => [...created.map((item) => item.session), ...prev]);
+      setMessages((prev) => {
+        const next = { ...prev };
+        for (const item of created) next[item.session.id] = item.messages;
+        return next;
+      });
+      setNotice(`已导入 ${created.length} 份记录，共 ${total} 条消息`);
+      void refreshHistory();
+    } else if (lastId) {
+      setNotice("这些记录之前已经导入过了，已帮你切过去。");
+    }
+    if (lastId) setActiveId(lastId);
+    setHistoryOpen(false);
   };
 
   const newSession = (nextAgent = agentId) => {
@@ -845,6 +957,8 @@ export default function App() {
           onSelect={selectSession}
           onNew={(id) => newSession(id)}
           onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
+          historyCount={history.length}
+          onOpenHistory={openHistory}
           onOpenSettings={openSettings}
           onRename={renameSession}
           onDelete={deleteSession}
@@ -1023,6 +1137,16 @@ export default function App() {
         onImport={importHandoff}
         onSwitch={switchAgent}
         catalog={catalog}
+      />
+
+      <HistoryDialog
+        open={historyOpen}
+        sessions={history}
+        loading={historyLoading}
+        error={historyError}
+        existing={sessions.map((item) => item.agent + "|" + item.title)}
+        onClose={() => setHistoryOpen(false)}
+        onImport={(ids) => void handleHistoryImport(ids)}
       />
 
       {notice && (

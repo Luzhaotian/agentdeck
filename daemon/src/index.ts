@@ -4,6 +4,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { AcpClient } from "./acp";
+import { listHistory, readHistory } from "./history";
 import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
 import { describeCall, runPermissionMcp, TOOL_NAME as PERMISSION_TOOL } from "./permission-mcp";
 import { Orchestrator, parsePlan, type AgentRef, type PlanItem, type Task } from "./orchestrator";
@@ -1390,6 +1391,39 @@ const server = Bun.serve<SocketData>({
               files: [],
               error: error instanceof Error ? error.message : String(error),
             },
+          });
+        }
+        return;
+      }
+
+      if (payload.type === "history") {
+        const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
+        try {
+          send(ws, { type: "history", sessions: listHistory(cwd) });
+        } catch (error) {
+          send(ws, {
+            type: "history",
+            sessions: [],
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
+      if (payload.type === "history-import") {
+        const id = String((payload as { id?: string }).id ?? "");
+        try {
+          const thread = id ? readHistory(id) : null;
+          send(ws, {
+            type: "history-imported",
+            thread,
+            error: thread ? undefined : "找不到这条历史记录，可能已被对应的 CLI 清理。",
+          });
+        } catch (error) {
+          send(ws, {
+            type: "history-imported",
+            thread: null,
+            error: error instanceof Error ? error.message : String(error),
           });
         }
         return;

@@ -29,6 +29,10 @@ The `任务` tab is the queue: a goal becomes a handful of tasks, each running i
 
 The `变更` tab runs `git status` / `git diff` in the sidecar's workspace: branch, ahead/behind, per-file additions and deletions, and a click-through colored patch.
 
+![Importing the transcripts other CLIs already wrote here](docs/history.png)
+
+「导入本机历史」 reads (read-only) what Claude Code / Codex / Cursor already wrote in this workspace and turns the selected ones into normal sessions you can keep talking to. Repeats are labelled 已导入 and merely switch to the existing session instead of duplicating it.
+
 ## Quick start
 
 Requirements: Node 22+, Bun 1.3+, Rust (stable, one-time `rustup`), and at least one local CLI (`claude` / `codex` / `cursor-agent`). Without one you can still use generic API-key providers.
@@ -161,6 +165,19 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 - **Handoff.** `交接` (⇧⌘H) opens `src/components/HandoffDialog.tsx`. Import attaches another session's transcript to the current one (`session.handoffs`); switching to another agent clones the messages into a new session and marks it `inheritedFrom`. Both end up in `buildPrompt()` (`src/lib/context.ts`): recent transcript capped at 14k chars, each handoff summary capped at 2.6k, so every turn re-sends the relevant context instead of relying on the CLI's memory. The handoff summary is read from that other session's own transcript; the active session is sent as history only, and the current request appears once.
 - **Cancel.** The stop button sends `{type:"cancel"}` over the socket; the sidecar `SIGTERM`s the child, `SIGKILL`s it 2.5 s later, answers `done{cancelled:true}`, and the UI appends `已停止这一轮执行。` while keeping the partial answer.
 - **Quota guard.** If an agent reports a quota/auth failure, the UI shows a banner with a handoff CTA instead of silently dying.
+
+## Importing local history
+
+The 「导入本机历史」 button under 「引入其他 Agent 的上下文」 reads the transcripts the other CLIs already wrote for this workspace and turns each one into a normal AgentDeck session, so you can say the next sentence here instead of going back to a terminal. The button shows how many are importable; the count is fetched once the deck is live and refreshed every two minutes.
+
+- **Three sources, all read-only.** `~/.claude/projects/<slug>/*.jsonl`, `~/.codex/sessions/**/rollout-*.jsonl` (filtered by `session_meta.payload.cwd` so only this workspace matches) and `~/.cursor/projects/<slug>/agent-transcripts/*.txt`. `AGENTD_HISTORY_ROOT` swaps the root for tests and second isolated instances.
+- **The two directory encodings differ.** Claude Code stores `/Users/me/repo` as `-Users-me-repo` (leading dash), Cursor stores `Users-me-repo` (no dash). `history.ts` therefore has `claudeSegment()` and `cursorSegment()`; sharing one slug found nothing in real data.
+- **Noise is not conversation.** The Claude parser skips `isSidechain`/`isMeta` records and drops slash-command wrappers (`command-name`, `local-command-stdout` and friends, including their content). Cursor's transcript is parsed with an indentation state machine: `[Thinking]` and the payload of `[Tool call]`/`[Tool result]` are discarded, and only the unindented lines after a tool call are the real answer. Tags like `user_query` are unwrapped, not dropped — dropping them filtered out the entire user side. AgentDeck's own preamble (「你正在 AgentDeck 桌面端里执行任务…」) is stripped by taking everything after `## 当前请求`.
+- **Limits.** At most 40 files, 200 turns per file, 8000 characters per turn; files over 12 MB are skipped.
+- **Safety.** A record id is `agent:/absolute/path`; it is resolved and must stay inside one of the three allowed roots, otherwise the read returns null — this protocol must never become an arbitrary file reader.
+- **Re-importing** jumps to the session that was already created instead of duplicating it, and importing never writes to the original file.
+
+Verified with a real run: Cursor had worked in this repo, the dialog listed it (`梳理一下项目`, 2 messages, 12 minutes ago), importing it created a Cursor session with the real architecture summary, the toast said 「已导入 1 份记录，共 2 条消息」, and it survived a restart.
 
 ## Real git changes in the `变更` tab
 
@@ -296,7 +313,7 @@ npm test                 # whole suite (bun test tests)
 bun test tests/daemon-tasks.test.ts   # one file
 ```
 
-The suites drive the **real daemon**, not stubbed modules: `startDaemon()` spawns `daemon/src/index.ts` with `Bun.spawn`, takes a random port via `AGENTD_PORT=0`, points `AGENTD_DB` at a throwaway database and `AGENTD_DATA` at a throwaway data directory (worktrees land there too), reads the port and token from the `{"event":"listening"}` handshake on stdout, then speaks the websocket protocol. Each file gets its own database and cleans up on exit. 65 cases, about 15 seconds.
+The suites drive the **real daemon**, not stubbed modules: `startDaemon()` spawns `daemon/src/index.ts` with `Bun.spawn`, takes a random port via `AGENTD_PORT=0`, points `AGENTD_DB` at a throwaway database and `AGENTD_DATA` at a throwaway data directory (worktrees land there too), reads the port and token from the `{"event":"listening"}` handshake on stdout, then speaks the websocket protocol. Each file gets its own database and cleans up on exit. 69 cases, about 16 seconds.
 
 | File | Covers |
 | --- | --- |
@@ -307,6 +324,7 @@ The suites drive the **real daemon**, not stubbed modules: `startDaemon()` spawn
 | `tests/daemon-prompt.test.ts` | mock CLI streaming (started/meta/chunk/done), worktree overrides cwd, a second prompt on one socket, cancel really kills the child, a 401 becomes a "run the login command" message |
 | `tests/daemon-worktree.test.ts` | one worktree per run (outside the repo), non-git workspaces refused, dirty trees refused on exit, clean trees removed with their branch, a missing path rejected |
 | `tests/daemon-tasks.test.ts` | full orchestration over the websocket: refused without auto-approve, plan then dispatch, all tasks done, merge refused on a dirty tree, branch gone after merging, discarding a failed task's worktree, clearing finished tasks |
+| `tests/history.test.ts` | history import: both directory encodings, slash-command and sidechain filtering, Cursor thinking/tool payloads dropped, out-of-root ids refused, the `history` / `history-import` websocket round-trip |
 
 Two real bugs surfaced while writing these and are fixed: the snapshot dropped `activeId` (a restart always opened the first session), and `appDataDir()` had no escape hatch (tests would write worktrees into the real user directory) — that escape hatch is now `AGENTD_DATA`.
 
@@ -628,4 +646,5 @@ Two gotchas worth knowing:
 12. ~~ACP adapters (`initialize` → `session/new` → `session/prompt`, `session/update` events) for Qoder/OpenCode.~~
 13. ~~Settings pane: API-key access to any OpenAI/Anthropic-compatible model, with a custom base URL and custom model ids.~~
 14. ~~Task orchestration: goal → planner → queue dispatched across the available agents, one worktree per task, cancellable and persisted.~~ (Daemon and board are both wired up.)
-15. Homebrew. The personal tap works (`brew install --cask luzhaotian/agentdeck/agentdeck`, bumped by the `cask` job on every tag); official `homebrew/cask` still needs signing + notarization (see *Code signing*) and the notability threshold.
+15. ~~Local history import: read Claude Code / Codex / Cursor transcripts read-only and turn them into sessions you can keep talking to.~~
+16. Homebrew. The personal tap works (`brew install --cask luzhaotian/agentdeck/agentdeck`, bumped by the `cask` job on every tag); official `homebrew/cask` still needs signing + notarization (see *Code signing*) and the notability threshold.
