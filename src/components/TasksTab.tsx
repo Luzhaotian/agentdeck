@@ -19,6 +19,7 @@ type Props = {
   onDispatch: (goal: string) => void;
   onCancel: (id: string) => void;
   onMerge: (id: string) => void;
+  onDiscard: (id: string) => void;
   onClear: () => void;
 };
 
@@ -30,6 +31,7 @@ export function TasksTab({
   onDispatch,
   onCancel,
   onMerge,
+  onDiscard,
   onClear,
 }: Props) {
   const [goal, setGoal] = useState("");
@@ -157,6 +159,19 @@ export function TasksTab({
                       >
                         <X size={9} />
                         取消
+                      </button>
+                    </div>
+                  )}
+
+                  {(task.status === "failed" || task.status === "cancelled") && task.worktree && (
+                    <div className="flex justify-end px-2 pb-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onDiscard(task.id)}
+                        className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] text-white/35 hover:bg-white/[0.06] hover:text-white/70"
+                      >
+                        <Trash2 size={9} />
+                        清理工作树
                       </button>
                     </div>
                   )}

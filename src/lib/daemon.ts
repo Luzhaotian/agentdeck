@@ -434,6 +434,14 @@ export async function cancelTask(id: string) {
   );
 }
 
+export async function discardTask(id: string) {
+  return wsRequest<{ ok: boolean; error?: string; tasks?: Task[] }>(
+    { type: "task-discard", id },
+    "task-discard-result",
+    30_000,
+  );
+}
+
 export async function mergeTask(id: string) {
   return wsRequest<{ ok: boolean; error?: string; tasks?: Task[] }>(
     { type: "task-merge", id },

@@ -14,6 +14,7 @@ import {
   cancelTask,
   clearFinishedTasks,
   createWorktree,
+  discardTask,
   dispatchGoal,
   getDaemonInfo,
   loadAgents,
@@ -591,6 +592,17 @@ export default function App() {
       .finally(() => setTaskBusy(false));
   };
 
+  const handleDiscardTask = (id: string) => {
+    void discardTask(id).then((result) => {
+      if (!result?.ok) {
+        setNotice(`清理失败：${result?.error ?? "agentd 没有响应"}`);
+        return;
+      }
+      if (result.tasks) setTasks(result.tasks);
+      setNotice("工作树和临时分支都删掉了。");
+    });
+  };
+
   const handleClearTasks = () => {
     void clearFinishedTasks().then((result) => {
       if (result?.tasks) setTasks(result.tasks);
@@ -941,6 +953,7 @@ export default function App() {
             onDispatch={(goal) => void handleDispatch(goal)}
             onCancelTask={handleCancelTask}
             onMergeTask={handleMergeTask}
+            onDiscardTask={handleDiscardTask}
             onClearTasks={handleClearTasks}
           />
         </div>

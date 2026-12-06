@@ -43,6 +43,7 @@ type Props = {
   onDispatch: (goal: string) => void;
   onCancelTask: (id: string) => void;
   onMergeTask: (id: string) => void;
+  onDiscardTask: (id: string) => void;
   onClearTasks: () => void;
 };
 
@@ -61,6 +62,7 @@ export function ContextPanel({
   onDispatch,
   onCancelTask,
   onMergeTask,
+  onDiscardTask,
   onClearTasks,
 }: Props) {
   const [tab, setTab] = useState<Tab>("context");
@@ -115,6 +117,7 @@ export function ContextPanel({
             onDispatch={onDispatch}
             onCancel={onCancelTask}
             onMerge={onMergeTask}
+            onDiscard={onDiscardTask}
             onClear={onClearTasks}
           />
         )}

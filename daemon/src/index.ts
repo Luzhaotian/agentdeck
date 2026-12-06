@@ -1183,6 +1183,39 @@ const server = Bun.serve<SocketData>({
         send(ws, { type: "task-merge-result", ...result, tasks: orchestrator.list() });
         return;
       }
+      if (payload.type === "task-discard") {
+        const id = String((payload as { id?: string }).id ?? "");
+        const task = orchestrator.list().find((item) => item.id === id);
+        if (!task) {
+          send(ws, { type: "task-discard-result", ok: false, error: "没有这个任务" });
+          return;
+        }
+        if (!task.worktree) {
+          send(ws, {
+            type: "task-discard-result",
+            ok: false,
+            error: "这个任务没有留下工作树",
+            tasks: orchestrator.list(),
+          });
+          return;
+        }
+        // A failed run keeps its checkout so the edits stay inspectable; this
+        // is the way out when the user decides they are not worth keeping.
+        const removed = worktreeRemove(workspace, task.worktree.path, task.worktree.branch);
+        if (!removed.ok) {
+          send(ws, {
+            type: "task-discard-result",
+            ok: false,
+            error: removed.error,
+            tasks: orchestrator.list(),
+          });
+          return;
+        }
+        task.worktree = undefined;
+        orchestrator.touch();
+        send(ws, { type: "task-discard-result", ok: true, tasks: orchestrator.list() });
+        return;
+      }
       if (payload.type === "tasks-clear") {
         const result = orchestrator.clear();
         send(ws, {
