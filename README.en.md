@@ -289,13 +289,38 @@ agentdeck/
 └── vite.config.ts       dev server on :1420
 ```
 
+## Tests
+
+```bash
+npm test                 # whole suite (bun test tests)
+bun test tests/daemon-tasks.test.ts   # one file
+```
+
+The suites drive the **real daemon**, not stubbed modules: `startDaemon()` spawns `daemon/src/index.ts` with `Bun.spawn`, takes a random port via `AGENTD_PORT=0`, points `AGENTD_DB` at a throwaway database and `AGENTD_DATA` at a throwaway data directory (worktrees land there too), reads the port and token from the `{"event":"listening"}` handshake on stdout, then speaks the websocket protocol. Each file gets its own database and cleans up on exit. 65 cases, about 15 seconds.
+
+| File | Covers |
+| --- | --- |
+| `tests/orchestrator.test.ts` | plan parsing (fenced JSON, missing fields, title truncation, item cap), scheduling (parallel caps, least-loaded assignment, cancel, restart resets running→queued, `clear` keeps live tasks) |
+| `tests/providers.test.ts` | settings normalization, OpenAI `"/models"` and Anthropic `"/v1/models"` discovery, both SSE streams parsed incrementally, non-2xx surfaced as errors |
+| `tests/context.test.ts` | handoff summaries and the history budget (keep newest, truncate by characters), `buildPrompt` ordering, quota-error detection |
+| `tests/daemon-basics.test.ts` | handshake, `ping`, token-less sockets refused, HTTP `/health` open while `/state` needs the token, snapshot round-trip and restore across a restart (including `activeId`), `/agents`, git state and patches, approval acks, cancel while idle |
+| `tests/daemon-prompt.test.ts` | mock CLI streaming (started/meta/chunk/done), worktree overrides cwd, a second prompt on one socket, cancel really kills the child, a 401 becomes a "run the login command" message |
+| `tests/daemon-worktree.test.ts` | one worktree per run (outside the repo), non-git workspaces refused, dirty trees refused on exit, clean trees removed with their branch, a missing path rejected |
+| `tests/daemon-tasks.test.ts` | full orchestration over the websocket: refused without auto-approve, plan then dispatch, all tasks done, merge refused on a dirty tree, branch gone after merging, discarding a failed task's worktree, clearing finished tasks |
+
+Two real bugs surfaced while writing these and are fixed: the snapshot dropped `activeId` (a restart always opened the first session), and `appDataDir()` had no escape hatch (tests would write worktrees into the real user directory) — that escape hatch is now `AGENTD_DATA`.
+
+There are no UI unit tests: the interface lives in a WebView and would need the Playwright/tauri-driver stack. UI changes are checked by hand plus screenshots.
+
 ## CI and releases
 
-`.github/workflows/ci.yml` runs on every push to `main` and every PR, in three jobs:
+`.github/workflows/ci.yml` runs on every push to `main` and every PR, in five jobs:
 
 1. **web** — `npm ci`, `npm run build` (`tsc --noEmit` and the Vite bundle) and `npm run typecheck:daemon` (the sidecar's TypeScript checked against `@types/bun` via `tsconfig.daemon.json`), uploading `dist`.
 2. **sidecar** — a matrix over `ubuntu-latest`, `macos-latest` and `windows-latest`: compile `daemon/src/index.ts` with Bun for the host, boot it, assert `/health` answers, `/agents` returns the probe list with a bearer token, and returns **401** without one. Then two protocol checks against the mock agent: `bun scripts/acp-selfcheck.ts` (the ACP client's allow/refuse paths) and `bun scripts/approval-probe.ts` (the approval bus, including two turns parked at once and a reply routed by session rather than by a stale id). Boot-and-check lives in a single step on purpose: the sidecar exits as soon as its parent goes away, so it cannot survive into a later step. The mock is wired in with `AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp`.
-3. **rust** — `cargo check --all-targets` on `src-tauri`, matrix over macOS, Windows and Ubuntu 22.04 (with the Qt/WebKitGTK dev packages installed), after building the sidecar Tauri will bundle.
+3. **tests** — `bun test tests` (see *Tests* above), with a timeout; the suites boot a real daemon and use git worktrees, so the runner needs git.
+4. **commitlint** — checks only the commit messages this push or PR introduces.
+5. **rust** — `cargo check --all-targets` on `src-tauri`, matrix over macOS, Windows and Ubuntu 22.04 (with the Qt/WebKitGTK dev packages installed), after building the sidecar Tauri will bundle.
 
 `.github/workflows/release.yml` runs on a `v*` tag and builds four targets — macOS arm64, macOS x64 (cross-compiled from an arm64 runner so it does not wait hours for the last Intel image), Windows x64 (NSIS + MSI) and Linux x64 (deb + AppImage + rpm) — attaching each bundle to the GitHub release. The macOS bundles are **signed, notarized and stapled** whenever the Apple secrets are configured (see *Code signing* below) and fall back to unsigned otherwise; Windows SmartScreen would need a separate code-signing certificate, which this repo does not have.
 

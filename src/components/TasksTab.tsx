@@ -61,7 +61,17 @@ export function TasksTab({
           value={goal}
           onChange={(event) => setGoal(event.target.value)}
           rows={2}
-          placeholder="写一个目标，例如：把设置页拆成供应商列表 + 表单两部分"
+          onKeyDown={(event) => {
+            // ⌘↵ dispatches without reaching for the button; plain Enter keeps
+            // the newline so a multi-line goal stays possible.
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              if (!goal.trim() || busy || planning || !autoApprove) return;
+              onDispatch(goal);
+              setGoal("");
+            }
+          }}
+          placeholder="写一个目标，例如：把设置页拆成供应商列表 + 表单两部分（⌘↵ 派发）"
           className="mt-2 w-full resize-none rounded-md border border-white/[0.07] bg-black/20 px-2 py-1.5 text-[10.5px] leading-[1.6] text-white/70 outline-none placeholder:text-white/20 focus:border-white/20"
         />
         <div className="mt-1.5 flex items-center gap-2">

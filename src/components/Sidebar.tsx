@@ -1,14 +1,18 @@
 import {
+  Check,
   ChevronDown,
   ChevronsLeft,
   ChevronsRight,
   FolderGit2,
   Layers3,
+  Pencil,
   Plus,
   Search,
   Settings2,
   Sparkles,
   TerminalSquare,
+  Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../data";
@@ -32,6 +36,10 @@ type Props = {
   onNew: (agentId: string) => void;
   onOpenHandoff: () => void;
   onOpenSettings: () => void;
+  /** Renames a session; an empty title is ignored by the caller. */
+  onRename: (id: string, title: string) => void;
+  /** Removes a session and its transcript. */
+  onDelete: (id: string) => void;
 };
 
 function initials(user: string) {
@@ -52,9 +60,27 @@ export function Sidebar({
   onNew,
   onOpenHandoff,
   onOpenSettings,
+  onRename,
+  onDelete,
 }: Props) {
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
+  // Rename and delete live in the row itself: sessions had no way to be tidied
+  // up, so a week of experiments left a wall of look-alike entries.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+
+  const startRename = (session: Session) => {
+    setConfirmId(null);
+    setEditingId(session.id);
+    setDraft(session.title);
+  };
+  const commitRename = () => {
+    if (editingId) onRename(editingId, draft.trim());
+    setEditingId(null);
+    setDraft("");
+  };
 
   // ⌘K is advertised in the search box; the app dispatches this event.
   useEffect(() => {
@@ -349,54 +375,132 @@ export function Sidebar({
                           {group}
                         </div>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onSelect(session.id)}
-                        className={cn(
-                          "no-drag group relative flex w-full items-start gap-2 rounded-[10px] px-2 py-2 text-left transition",
-                          active
-                            ? "bg-white/[0.085] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
-                            : "hover:bg-white/[0.04]",
-                        )}
-                      >
-                        <span className="mt-[6px] flex w-1.5 shrink-0 justify-center">
-                          <span
-                            className={cn(
-                              "h-[5px] w-[5px] rounded-full",
-                              session.state === "running"
-                                ? "bg-[#7fd4c1] shadow-[0_0_8px_rgba(127,212,193,0.7)] pulse-dot"
-                                : active
-                                  ? "bg-white/45"
-                                  : "bg-white/15",
-                            )}
+                      {editingId === session.id ? (
+                        <div className="flex items-center gap-1 rounded-[10px] bg-white/[0.075] px-2 py-1.5">
+                          <input
+                            autoFocus
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") commitRename();
+                              if (event.key === "Escape") {
+                                setEditingId(null);
+                                setDraft("");
+                              }
+                            }}
+                            onFocus={(event) => event.currentTarget.select()}
+                            onBlur={commitRename}
+                            maxLength={80}
+                            aria-label="会话名称"
+                            className="no-drag min-w-0 flex-1 rounded bg-black/25 px-1.5 py-0.5 text-[11.5px] text-white/90 outline-none ring-1 ring-white/15 focus:ring-[#9db4ff]/50"
                           />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-1.5">
-                            <span className="truncate text-[11.5px] font-medium tracking-[-0.005em] text-white/85">
-                              {session.title}
+                          <button
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={commitRename}
+                            title="保存名称（回车）"
+                            className="no-drag rounded p-0.5 text-[#7fd4c1] hover:bg-white/10"
+                          >
+                            <Check size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => {
+                              setEditingId(null);
+                              setDraft("");
+                            }}
+                            title="取消（Esc）"
+                            className="no-drag rounded p-0.5 text-white/35 hover:bg-white/10"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="group relative" onMouseLeave={() => setConfirmId(null)}>
+                          <button
+                            type="button"
+                            onClick={() => onSelect(session.id)}
+                            onDoubleClick={() => startRename(session)}
+                            className={cn(
+                              "no-drag relative flex w-full items-start gap-2 rounded-[10px] px-2 py-2 pr-12 text-left transition",
+                              active
+                                ? "bg-white/[0.085] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
+                                : "hover:bg-white/[0.04]",
+                            )}
+                          >
+                            <span className="mt-[6px] flex w-1.5 shrink-0 justify-center">
+                              <span
+                                className={cn(
+                                  "h-[5px] w-[5px] rounded-full",
+                                  session.state === "running"
+                                    ? "bg-[#7fd4c1] shadow-[0_0_8px_rgba(127,212,193,0.7)] pulse-dot"
+                                    : active
+                                      ? "bg-white/45"
+                                      : "bg-white/15",
+                                )}
+                              />
                             </span>
-                            {session.state === "running" && (
-                              <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold uppercase tracking-[0.08em] text-[#7fd4c1]">
-                                live
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1.5">
+                                <span className="truncate text-[11.5px] font-medium tracking-[-0.005em] text-white/85">
+                                  {session.title}
+                                </span>
+                                {session.state === "running" && (
+                                  <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold uppercase tracking-[0.08em] text-[#7fd4c1]">
+                                    live
+                                  </span>
+                                )}
                               </span>
-                            )}
-                          </span>
-                          <span className="mt-[3px] block truncate text-[10px] leading-[1.45] text-white/30">
-                            {session.preview}
-                          </span>
-                          <span className="mt-[4px] flex items-center gap-1.5 text-[9px] text-white/22">
-                            <span className="max-w-[120px] truncate">{session.model}</span>
-                            <span className="text-white/12">·</span>
-                            <span className="shrink-0">{session.time}</span>
-                            {(session.handoffs?.length ?? 0) > 0 && (
-                              <span className="shrink-0 rounded bg-[#b48cff]/10 px-1 text-[8px] text-[#c4a7ff]">
-                                带 {session.handoffs?.length} 份记录
+                              <span className="mt-[3px] block truncate text-[10px] leading-[1.45] text-white/30">
+                                {session.preview}
                               </span>
+                              <span className="mt-[4px] flex items-center gap-1.5 text-[9px] text-white/22">
+                                <span className="max-w-[120px] truncate">{session.model}</span>
+                                <span className="text-white/12">·</span>
+                                <span className="shrink-0">{session.time}</span>
+                                {(session.handoffs?.length ?? 0) > 0 && (
+                                  <span className="shrink-0 rounded bg-[#b48cff]/10 px-1 text-[8px] text-[#c4a7ff]">
+                                    带 {session.handoffs?.length} 份记录
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                          </button>
+                          <div className="absolute right-1 top-1.5 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => startRename(session)}
+                              title="重命名会话（也可双击标题）"
+                              className="no-drag rounded p-1 text-white/30 transition hover:bg-white/10 hover:text-white/70"
+                            >
+                              <Pencil size={11} />
+                            </button>
+                            {confirmId === session.id ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmId(null);
+                                  onDelete(session.id);
+                                }}
+                                title="再点一次确认删除"
+                                className="no-drag rounded bg-[#ff8080]/15 px-1.5 py-1 text-[9px] font-medium text-[#ffb2b2] transition hover:bg-[#ff8080]/25"
+                              >
+                                删除？
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmId(session.id)}
+                                title="删除会话"
+                                className="no-drag rounded p-1 text-white/30 transition hover:bg-white/10 hover:text-[#ffb2b2]"
+                              >
+                                <Trash2 size={11} />
+                              </button>
                             )}
-                          </span>
-                        </span>
-                      </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -404,6 +508,12 @@ export function Sidebar({
             </section>
           );
         })}
+
+        {!collapsed && query && filtered.length === 0 && (
+          <p className="px-2 py-3 text-[10px] leading-relaxed text-white/25">
+            没有匹配「{query}」的会话。按 Esc 清空搜索。
+          </p>
+        )}
 
         {!collapsed && missing.length > 0 && (
           <div className="mt-1 rounded-[9px] border border-white/[0.05] bg-black/10 px-2 py-2">

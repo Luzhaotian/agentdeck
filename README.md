@@ -157,7 +157,7 @@ cursor-agent -p … --output-format stream-json --stream-partial-output
 ## 会话、交接与取消
 
 - **持久化。** `bun:sqlite` 维护单份 JSON 快照（`snapshot` 表，固定行 id 1），位置在 `~/Library/Application Support/AgentDeck/agentdeck.db`，可用 `AGENTD_DB` 覆盖。界面启动时读一次，之后以 700 ms 防抖写入，重启后会话、消息和交接关系都能恢复。删掉这个文件就是一张空牌桌（已经没有种子数据了）。
-- **分组侧栏。** 会话按执行器分组（Claude Code、Codex、Cursor Agent、Qoder、OpenCode），每组显示数量和一个 `+`；折叠模式下每组只留一个徽标和一个加号。组内按 今天 / 昨天 / 更早 分段，以每个会话的 `updatedAt` 计算；会话的第一条消息会成为标题。
+- **分组侧栏。** 会话按执行器分组（Claude Code、Codex、Cursor Agent、Qoder、OpenCode），每组显示数量和一个 `+`；折叠模式下每组只留一个徽标和一个加号。组内按 今天 / 昨天 / 更早 分段，以每个会话的 `updatedAt` 计算；会话的第一条消息会成为标题。鼠标悬停会话行会露出两个按钮：铅笔改名（也可以双击标题）、垃圾桶删除（第一次点击变成「删除？」，再点一次才真删，删除会连同聊天记录一起清掉；删的是正在跑的会话时先取消那一轮）。搜索框按 ⌘K 聚焦，没有匹配时会提示按 Esc 清空。
 - **交接。** `交接`（⇧⌘H）打开 `src/components/HandoffDialog.tsx`。导入会把另一个会话的记录挂到当前会话（`session.handoffs`）；切换到另一个 Agent 则会把消息复制进一个新会话并标记 `inheritedFrom`。两种方式最终都进入 `buildPrompt()`（`src/lib/context.ts`）：最近记录上限 14k 字符，每份交接摘要上限 2.6k 字符，因此每一轮都会重新带上相关上下文，而不依赖 CLI 自己的记忆。交接摘要读取的是**那个会话自己的**记录；当前会话只作为历史发送，当前请求只出现一次。
 - **取消。** 停止按钮通过 socket 发送 `{type:"cancel"}`；sidecar 先 `SIGTERM` 子进程，2.5 秒后 `SIGKILL`，回一个 `done{cancelled:true}`；界面追加「已停止这一轮执行。」，同时保留已经收到的部分回答。
 - **额度保护。** 如果 Agent 报出额度或鉴权失败，界面会显示一条带「交接」入口的横幅，而不是静默失败。
@@ -291,13 +291,38 @@ agentdeck/
 └── vite.config.ts       开发服务器，监听 :1420
 ```
 
+## 测试
+
+```bash
+npm test                 # 全部用例（bun test tests）
+bun test tests/daemon-tasks.test.ts   # 单个文件
+```
+
+测试跑的是**真实的 daemon 进程**，不是把模块拆开来的假对象：`startDaemon()` 用 `Bun.spawn` 起 `daemon/src/index.ts`，`AGENTD_PORT=0` 拿随机端口、`AGENTD_DB` 指向临时库、`AGENTD_DATA` 指向临时数据目录（工作树也落在那里），然后通过 stdout 的 `{"event":"listening"}` 握手拿端口和 token，再用 WebSocket 客户端说协议。每个测试文件一套独立数据库，进程退出时删干净。当前 65 个用例，约 15 秒跑完。
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `tests/orchestrator.test.ts` | 计划解析（围栏 JSON、缺字段、标题截断、条数上限）、调度（并行上限、最少负载分配、取消、重启后 running→queued、`clear` 只删已结束） |
+| `tests/providers.test.ts` | 供应商配置归一化、OpenAI `"/models"` 与 Anthropic `"/v1/models"` 探测、两条 SSE 流的增量解析、非 2xx 报错 |
+| `tests/context.test.ts` | 交接摘要与历史预算（超预算保留最新、按字符截断）、`buildPrompt` 的拼装顺序、配额错误识别 |
+| `tests/daemon-basics.test.ts` | 握手、`ping`、无 token 拒连、HTTP `/health` 开放而 `/state` 要 token、快照往返与重启后恢复（含 `activeId`）、`/agents`、git 状态与 patch、审批回执、空转取消 |
+| `tests/daemon-prompt.test.ts` | mock CLI 的流式输出（started/meta/chunk/done）、工作树覆盖 cwd、同一连接重复提交、取消后子进程真的被杀、401 映射成「先 login」提示 |
+| `tests/daemon-worktree.test.ts` | 一次运行一棵树（在仓库外）、非 git 仓库拒绝、脏树拒绝退出、干净后删除目录与分支、缺 path 报错 |
+| `tests/daemon-tasks.test.ts` | 走 WebSocket 的完整编排：未开自动批准被拒、拆解派发、全部完成、脏工作区拒绝合并、合并后分支消失、清理失败任务的工作树、清空已结束 |
+
+写这些用例时抓到两个真 bug，都已修：快照保存时把 `activeId` 丢了（重启永远打开第一个会话），以及 `appDataDir()` 没有逃生口（测试会把工作树写进真实用户目录）——后者就是 `AGENTD_DATA` 的由来。
+
+UI 层没有单测：界面在 WebView 里，要跑起来需要 Playwright/tauri-driver 那一套。界面改动目前靠手工点 + 截图核对。
+
 ## CI 与发布
 
-`.github/workflows/ci.yml` 在每次 push 到 `main` 和每个 PR 时运行，共三个 job：
+`.github/workflows/ci.yml` 在每次 push 到 `main` 和每个 PR 时运行，共五个 job：
 
 1. **web** —— `npm ci`、`npm run build`（`tsc --noEmit` 加 Vite 打包）以及 `npm run typecheck:daemon`（通过 `tsconfig.daemon.json` 用 `@types/bun` 检查 sidecar 的 TypeScript），并上传 `dist`。
 2. **sidecar** —— 矩阵覆盖 `ubuntu-latest`、`macos-latest`、`windows-latest`：用 Bun 为本机编译 `daemon/src/index.ts`，启动它，断言 `/health` 有应答、带 bearer token 时 `/agents` 返回探测列表、不带 token 时返回 **401**。然后对 mock agent 跑两项协议检查：`bun scripts/acp-selfcheck.ts`（ACP 客户端的允许/拒绝路径）和 `bun scripts/approval-probe.ts`（审批总线，包括两个会话同时挂起，以及回执按 session 而不是过期 id 路由）。启动与检查刻意放在同一个步骤里：sidecar 在父进程消失后就会退出，所以它活不到下一个步骤。mock 通过 `AGENTD_BIN_OPENCODE=$PWD/scripts/mock-acp` 接入。
-3. **rust** —— 在 `src-tauri` 上跑 `cargo check --all-targets`，矩阵覆盖 macOS、Windows 和 Ubuntu 22.04（预装了 Qt/WebKitGTK 开发包），并先构建 Tauri 将要打包的 sidecar。
+3. **tests** —— 用 Bun 跑 `bun test tests`（见上面「测试」），带上超时；这些用例会起真实 daemon 并操作 git 工作树，所以 runner 上需要 git。
+4. **commitlint** —— 只检查本次 push/PR 引入的提交信息是否满足中文描述约定。
+5. **rust** —— 在 `src-tauri` 上跑 `cargo check --all-targets`，矩阵覆盖 macOS、Windows 和 Ubuntu 22.04（预装了 Qt/WebKitGTK 开发包），并先构建 Tauri 将要打包的 sidecar。
 
 `.github/workflows/release.yml` 在推送 `v*` 标签时运行，构建四个目标 —— macOS arm64、macOS x64（在 arm64 runner 上交叉编译，免得为了最后一个 Intel 镜像排上几个小时）、Windows x64（NSIS + MSI）和 Linux x64（deb + AppImage + rpm）—— 并把各自的安装包附加到 GitHub Release。macOS 包在配好 Apple 凭据后会自动**签名 + 公证 + staple**（见下面「签名与公证」），没配就退回未签名版本；Windows 的 SmartScreen 需要另一张代码签名证书，目前没有。
 

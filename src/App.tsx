@@ -334,6 +334,48 @@ export default function App() {
     );
   };
 
+  /** Rename from the sidebar. An empty name is a no-op, not a wipe. */
+  const renameSession = (id: string, title: string) => {
+    const clean = title.trim().slice(0, 80);
+    if (!clean) return;
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, title: clean, updatedAt: new Date().toISOString() } : item,
+      ),
+    );
+  };
+
+  const deleteSession = (id: string) => {
+    const dispose = cancelRef.current.get(id);
+    if (dispose) {
+      dispose();
+      cancelRef.current.delete(id);
+    }
+    const rest = sessions.filter((item) => item.id !== id);
+    setSessions(rest);
+    setMessages((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setPending((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setPermissions((prev) => prev.filter((request) => request.session !== id));
+    if (activeId === id) {
+      const next = rest[0];
+      setActiveId(next?.id ?? "");
+      if (next) {
+        setAgentId(next.agent);
+        setModel(next.model);
+      }
+    }
+    setNotice("已删除这个会话，聊天记录也一起清掉了。");
+  };
+
   const finishTurn = (targetId: string) => {
     cancelRef.current.delete(targetId);
     setPending((prev) => ({ ...prev, [targetId]: false }));
@@ -804,6 +846,8 @@ export default function App() {
           onNew={(id) => newSession(id)}
           onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
           onOpenSettings={openSettings}
+          onRename={renameSession}
+          onDelete={deleteSession}
         />
 
         <main className="flex min-w-0 flex-1 flex-col">
