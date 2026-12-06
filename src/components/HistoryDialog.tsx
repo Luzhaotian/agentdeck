@@ -61,6 +61,10 @@ export function HistoryDialog({
 
   if (!open) return null;
 
+  const doneCount = sessions.filter((item) =>
+    existing.includes(item.agent + "|" + item.title),
+  ).length;
+
   const toggle = (id: string) =>
     setSelected((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
 
@@ -167,7 +171,7 @@ export function HistoryDialog({
             {selected.length > 0
               ? `已选 ${selected.length} 份记录`
               : sessions.length > 0
-                ? `共 ${sessions.length} 份可导入`
+                ? `共 ${sessions.length} 份可导入${doneCount > 0 ? `，${doneCount} 份已导入` : ""}`
                 : "没有可导入的记录"}
           </span>
           <div className="ml-auto flex items-center gap-2">
