@@ -2,6 +2,14 @@
 
 一个把本机已有的 CLI agent（Claude Code / Codex / Cursor Agent / Qoder / OpenCode）收进同一个窗口的桌面端：会话、交接、变更、隔离工作树、审批，都在一层里。
 
+### 0.2.4：Claude Code 的逐条审批
+
+- **CLI 也能在执行途中回答权限了**：Claude Code 要跑命令时不再直接执行、也不再被静默拒绝，而是在输入框上方弹出审批卡片。「允许这一条」命令才真正执行，「拒绝」会让模型知道这一步被否了，它会换个做法或停下来问你。
+- **实现方式**：每轮开始前写一份 MCP 配置，用 `claude` 隐藏的 `--permission-prompt-tool` 把权限提示变成一个 MCP 工具；请求经 sidecar 的 `/permission` 变成卡片，答案从另一条短连接回到 CLI。配置文件在轮次结束后删除。
+- **两个只有读二进制才能发现的约束**：允许必须回传 `updatedInput`（否则 CLI 的 schema 判 `Invalid input`，模型会以为被系统拒绝）；必须用 `--permission-mode default`，因为 2.1.74 的 `acceptEdits` 会自己放行 Bash，卡片根本不会出现。
+- **「自动批准」开关保持不变**：打开后整轮都不再询问（`--dangerously-skip-permissions`），适合无人值守的任务编排；Codex 与 Cursor Agent 仍按各自 CLI 的非交互默认策略执行。
+- 已验证：允许时命令真的执行并回贴 `ls` 输出、文件确实生成；拒绝时模型回复被拒且文件未生成。
+
 ### 0.2.3：任务看板
 
 - **右侧面板新增「任务」标签**：写一个目标、点「拆解并派发」，调度器挑一个执行器把目标拆成几条任务，各自跑在独立的 `agentdeck/run-*` 工作树里。每行显示状态、执行器、分支，点开能看任务说明、执行器返回的正文和错误。

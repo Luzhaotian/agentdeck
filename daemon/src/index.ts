@@ -28,7 +28,7 @@ if (process.argv.includes("--mcp-permission")) {
 }
 
 /** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
-const VERSION = "0.2.3";
+const VERSION = "0.2.4";
 
 type SocketData = {
   authed: boolean;
