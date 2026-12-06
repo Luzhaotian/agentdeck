@@ -323,6 +323,8 @@ macOS 首次打开的正确姿势（新版系统的拦截弹窗里**只有「完
 
 若导入后 `security find-identity -v -p codesigning` 显示 **0 valid identities**，多半是 p12 里只有证书没有私钥，或缺了 Apple WWDR 中间证书（developer.apple.com 的 Certificates → Apple Worldwide Developer Relations）。工作流遇到这种情况会直接报错并跳过签名，而不是等到公证失败。
 
+> 一个真踩过的坑：**不要**把 `APPLE_SIGNING_IDENTITY` 这类变量写在 job 级 `env` 里。secret 不存在时它会变成空字符串，而 Tauri 只看「变量有没有定义」，于是未签名的构建会去执行 `codesign --sign ""`，在 `Signing with identity ""` / `no identity found` 处直接失败（v0.2.3 第一次发版就是这样红的）。现在的做法是：只有证书真的导入成功后，才把这几个变量写进 `$GITHUB_ENV` 交给后面的构建步骤。
+
 工作流里具体做了什么（`.github/workflows/release.yml`）：
 
 - `Import the Developer ID certificate`：把 p12 导入临时钥匙串并写 `MACOS_SIGNED=1`；`APPLE_CERTIFICATE` 为空时这一步直接跳过，后面的签名步骤也跟着跳过，所以 fork 照样能出包。

@@ -323,6 +323,8 @@ One-time setup on any Mac:
 
 If `security find-identity -v -p codesigning` reports **0 valid identities** after the import, the `.p12` probably lacks the private key or the Apple WWDR intermediate is missing (Certificates → Apple Worldwide Developer Relations on developer.apple.com). The workflow fails there with an explicit message rather than waiting for notarization to reject the build.
 
+> A trap worth knowing: **never** declare `APPLE_SIGNING_IDENTITY` (or the notarization variables) at job level. When the secret is absent it becomes an empty string, and Tauri only checks whether the variable *exists*, so an unsigned build runs `codesign --sign ""` and dies at `Signing with identity ""` / `no identity found` — that is how the first v0.2.3 run went red. The workflow now exports those variables into `$GITHUB_ENV` only after the certificate has actually been imported.
+
 What the workflow does (`.github/workflows/release.yml`):
 
 - `Import the Developer ID certificate` imports the `.p12` into a temporary keychain and exports `MACOS_SIGNED=1`. With no `APPLE_CERTIFICATE` it exits early and every signing step is skipped, so forks keep producing unsigned builds.
