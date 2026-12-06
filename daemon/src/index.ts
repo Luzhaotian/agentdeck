@@ -18,7 +18,7 @@ import {
 } from "./providers";
 
 /** Kept in lockstep with package.json / tauri.conf.json / Cargo.toml. */
-const VERSION = "0.2.2";
+const VERSION = "0.2.3";
 
 type SocketData = {
   authed: boolean;
