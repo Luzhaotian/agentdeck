@@ -45,11 +45,11 @@ npm run daemon:build   # 编译 sidecar 到 src-tauri/binaries/agentd-<triple>�
 npm run tauri dev      # 编译 Rust 并打开原生窗口
 ```
 
-窗口出现后左下角显示 `agentd 0.2.4`、侧栏列出发掘到的执行器，就说明 sidecar 起来了。想确认 sidecar 本身，也可以单独看它：
+窗口出现后左下角显示 `agentd 0.2.5`、侧栏列出发掘到的执行器，就说明 sidecar 起来了。想确认 sidecar 本身，也可以单独看它：
 
 ```bash
 npm run daemon:dev     # 前台跑 sidecar，打印 {"event":"listening","port":…,"token":…}
-curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.4","db":true}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.5","db":true}
 ```
 
 ### 启动前 / 卡住时检查
@@ -116,7 +116,7 @@ docs: 补充 Windows 上的安装步骤
 | `chore` | 杂项（发版、脚手架） |
 | `revert` | 回滚 |
 
-规则写在 `commitlint.config.mjs` 里：type 必须是上表之一（小写），描述必须含中文（发版号 `chore(release): v0.2.4` 例外），以 `。` 结尾会被拒，标题最多 100 字。
+规则写在 `commitlint.config.mjs` 里：type 必须是上表之一（小写），描述必须含中文（发版号 `chore(release): v0.2.5` 例外），以 `。` 结尾会被拒，标题最多 100 字。
 
 ### 两个钩子
 
@@ -410,10 +410,10 @@ Windows 的 SmartScreen 是另一套凭据（OV/EV 证书或 Azure Trusted Signi
 ```bash
 # Apple Silicon
 curl -fsSL -o /tmp/AgentDeck.dmg \
-  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.4/AgentDeck_0.2.4_aarch64.dmg
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_aarch64.dmg
 # Intel
 # curl -fsSL -o /tmp/AgentDeck.dmg \
-#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.4/AgentDeck_0.2.4_x64.dmg
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_x64.dmg
 
 hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
 cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
@@ -427,15 +427,15 @@ open -a /Applications/AgentDeck.app
 ```bash
 arch=aarch64   # Intel 用 x64
 curl -fsSL -o /tmp/AgentDeck.tar.gz \
-  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.4/AgentDeck_${arch}.app.tar.gz"
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_${arch}.app.tar.gz"
 mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
 xattr -dr com.apple.quarantine /Applications/AgentDeck.app
 open -a /Applications/AgentDeck.app
 ```
 
-Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.4_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO <release>/AgentDeck_0.2.4_amd64.deb && sudo dpkg -i AgentDeck_0.2.4_amd64.deb`。Windows 用 PowerShell：`Invoke-WebRequest -Uri <release>/AgentDeck_0.2.4_x64-setup.exe -OutFile AgentDeck-setup.exe`，然后运行安装包。
+Linux 同理：`curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.5_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`，或 `curl -fsSLO <release>/AgentDeck_0.2.5_amd64.deb && sudo dpkg -i AgentDeck_0.2.5_amd64.deb`。Windows 用 PowerShell：`Invoke-WebRequest -Uri <release>/AgentDeck_0.2.5_x64-setup.exe -OutFile AgentDeck-setup.exe`，然后运行安装包。
 
-> 上面的版本号需要和实际 tag 一致；可以先把 `v0.2.4` 换成最新 tag（`curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`）。未签名版本即使走 curl 也过不了 Gatekeeper，所以第 2 步的 `xattr` 不能省。
+> 上面的版本号需要和实际 tag 一致；可以先把 `v0.2.5` 换成最新 tag（`curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`）。未签名版本即使走 curl 也过不了 Gatekeeper，所以第 2 步的 `xattr` 不能省。
 
 另外 **Apple Silicon 必须下载 `aarch64.dmg`**：`x64.dmg` 里是纯 `x86_64` 二进制，依赖 Rosetta 2，没装 Rosetta 时进程会静默退出、不显示窗口。Windows 则点「更多信息 → 仍要运行」。
 
@@ -457,16 +457,16 @@ brew upgrade --cask agentdeck   # 跟随后续 tag
 curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
 
 # 或锁定版本
-curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.4 bash
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.5 bash
 ```
 
 脚本按 CPU 自动挑 `aarch64.dmg` / `x64.dmg`；`/Applications` 不可写时会用 `sudo`。
 
 - **发布说明放在 `RELEASE_NOTES.md`。** workflow 通过 `actions/github-script` 渲染它（只替换 `{{tag}}` 占位符），再把结果交给 `tauri-action`，这样发布说明就能像普通文件一样编辑。
-- **预发布由标签决定**：标签里带连字符（`v0.2.4-rc1`、`v0.3.0-beta.2`）会被标记为 *Pre-release*；纯 `v1.2.3` 则是正式发布。要把一个构建转正，不需要改 workflow。
+- **预发布由标签决定**：标签里带连字符（`v0.2.5-rc1`、`v0.3.0-beta.2`）会被标记为 *Pre-release*；纯 `v1.2.3` 则是正式发布。要把一个构建转正，不需要改 workflow。
 
 ```bash
-git tag v0.2.4 && git push origin v0.2.4     # 触发四个目标的发布任务
+git tag v0.2.5 && git push origin v0.2.5     # 触发四个目标的发布任务
 ```
 
 ## 上架 Homebrew cask
@@ -503,7 +503,7 @@ brew install --cask luzhaotian/agentdeck/agentdeck
 cask "agentdeck" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.2.4"
+  version "0.2.5"
   sha256 arm:   "6edc41bd…",
          intel: "f90a4563…"
 
@@ -542,7 +542,7 @@ end
 - `sha256` 两个值由 [scripts/update-cask.mjs](scripts/update-cask.mjs) 从 GitHub Releases API 里直接读 `digest`（`sha256:…`），不需要下载 40+ MB 的 DMG。
 - `app "AgentDeck.app"` 是唯一需要的 artifact stanza；`zap trash` 覆盖数据库、钥匙串之外的缓存、偏好、WebKit 数据。
 - 还没公证，所以 cask 里带一段 `caveats`，`brew install` 结束时会直接打印 `xattr -dr com.apple.quarantine` 的处理办法；README 里也写了一遍。等签名公证完成后删掉这段。
-- **发版自动同步 cask**：`release.yml` 末尾有一个 `cask` job，只有配了 `TAP_TOKEN`（能推 tap 仓库的 fine-grained token）才会跑 —— clone tap、跑 `scripts/update-cask.mjs "${GITHUB_REF_NAME}"`、有 diff 才 commit+push。没配 token 时整个 job 打印一行然后退出，fork 不会红。手动补跑：`node scripts/update-cask.mjs v0.2.4 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`。
+- **发版自动同步 cask**：`release.yml` 末尾有一个 `cask` job，只有配了 `TAP_TOKEN`（能推 tap 仓库的 fine-grained token）才会跑 —— clone tap、跑 `scripts/update-cask.mjs "${GITHUB_REF_NAME}"`、有 diff 才 commit+push。没配 token 时整个 job 打印一行然后退出，fork 不会红。手动补跑：`node scripts/update-cask.mjs v0.2.5 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`。
 - 官方提交前自测：`brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`。
 
 ### 上官方 `homebrew/cask` 的完整清单

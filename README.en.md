@@ -45,11 +45,11 @@ npm run daemon:build   # compile the sidecar into src-tauri/binaries/agentd-<tri
 npm run tauri dev      # build Rust and open the native window
 ```
 
-When the window appears, the bottom-left corner shows `agentd 0.2.4` and the sidebar lists the executors it found; that means the sidecar is up. To inspect the sidecar on its own:
+When the window appears, the bottom-left corner shows `agentd 0.2.5` and the sidebar lists the executors it found; that means the sidecar is up. To inspect the sidecar on its own:
 
 ```bash
 npm run daemon:dev     # runs the sidecar in the foreground and prints {"event":"listening","port":…,"token":…}
-curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.4","db":true}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.5","db":true}
 ```
 
 ### Before starting, and when it looks stuck
@@ -116,7 +116,7 @@ docs: 补充 Windows 上的安装步骤
 | `chore` | Housekeeping (releases, scaffolding) |
 | `revert` | Reverting a commit |
 
-The rules live in `commitlint.config.mjs`: the type must be one of the above (lower-case), the description must contain Chinese (release tags such as `chore(release): v0.2.4` are exempt), a trailing `。` is rejected, and the header is limited to 100 characters.
+The rules live in `commitlint.config.mjs`: the type must be one of the above (lower-case), the description must contain Chinese (release tags such as `chore(release): v0.2.5` are exempt), a trailing `。` is rejected, and the header is limited to 100 characters.
 
 ### Two hooks
 
@@ -410,10 +410,10 @@ No browser needed, and the quarantine flag is cleared in the same step:
 ```bash
 # Apple Silicon
 curl -fsSL -o /tmp/AgentDeck.dmg \
-  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.4/AgentDeck_0.2.4_aarch64.dmg
+  https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_aarch64.dmg
 # Intel
 # curl -fsSL -o /tmp/AgentDeck.dmg \
-#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.4/AgentDeck_0.2.4_x64.dmg
+#   https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_0.2.5_x64.dmg
 
 hdiutil attach -nobrowse -readonly /tmp/AgentDeck.dmg
 cp -R "/Volumes/AgentDeck/AgentDeck.app" /Applications/
@@ -427,15 +427,15 @@ Or install straight from the `.app.tar.gz` (smaller download, you create the dir
 ```bash
 arch=aarch64   # x64 on Intel
 curl -fsSL -o /tmp/AgentDeck.tar.gz \
-  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.4/AgentDeck_${arch}.app.tar.gz"
+  "https://github.com/Luzhaotian/agentdeck/releases/download/v0.2.5/AgentDeck_${arch}.app.tar.gz"
 mkdir -p /Applications && tar -xzf /tmp/AgentDeck.tar.gz -C /Applications
 xattr -dr com.apple.quarantine /Applications/AgentDeck.app
 open -a /Applications/AgentDeck.app
 ```
 
-Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.4_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`, or `sudo dpkg -i` the `.deb`. Windows (PowerShell): `Invoke-WebRequest -Uri <release>/AgentDeck_0.2.4_x64-setup.exe -OutFile AgentDeck-setup.exe`, then run it.
+Linux: `curl -fsSL -o AgentDeck.AppImage <release>/AgentDeck_0.2.5_amd64.AppImage && chmod +x AgentDeck.AppImage && ./AgentDeck.AppImage`, or `sudo dpkg -i` the `.deb`. Windows (PowerShell): `Invoke-WebRequest -Uri <release>/AgentDeck_0.2.5_x64-setup.exe -OutFile AgentDeck-setup.exe`, then run it.
 
-> The `v0.2.4` above must match the tag you want; resolve the current one with `curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`. The `xattr` step is still required: an unsigned build fails Gatekeeper even when fetched with curl.
+> The `v0.2.5` above must match the tag you want; resolve the current one with `curl -s https://api.github.com/repos/Luzhaotian/agentdeck/releases/latest | grep tag_name`. The `xattr` step is still required: an unsigned build fails Gatekeeper even when fetched with curl.
 
 ### Homebrew
 
@@ -455,16 +455,16 @@ Official `homebrew/cask` is still out of reach (see “Publishing a Homebrew cas
 curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
 
 # or pin a release
-curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.4 bash
+curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | AGENTD_VERSION=v0.2.5 bash
 ```
 
 It picks `aarch64.dmg` / `x64.dmg` from the CPU and uses `sudo` only if `/Applications` is not writable.
 
 - **Release notes live in `RELEASE_NOTES.md`.** The workflow renders it through `actions/github-script` (only the `{{tag}}` placeholder is substituted) and passes the result to `tauri-action`, so the notes can be edited like any other file.
-- **Pre-release is derived from the tag**: a tag containing a hyphen (`v0.2.4-rc1`, `v0.3.0-beta.2`) is marked *Pre-release*; a plain `v1.2.3` is a normal release. Nothing to change in the workflow to promote a build.
+- **Pre-release is derived from the tag**: a tag containing a hyphen (`v0.2.5-rc1`, `v0.3.0-beta.2`) is marked *Pre-release*; a plain `v1.2.3` is a normal release. Nothing to change in the workflow to promote a build.
 
 ```bash
-git tag v0.2.4 && git push origin v0.2.4     # triggers the release job for all four targets
+git tag v0.2.5 && git push origin v0.2.5     # triggers the release job for all four targets
 ```
 
 ## Publishing a Homebrew cask
@@ -501,7 +501,7 @@ brew install --cask luzhaotian/agentdeck/agentdeck
 cask "agentdeck" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.2.4"
+  version "0.2.5"
   sha256 arm:   "6edc41bd…",
          intel: "f90a4563…"
 
@@ -540,7 +540,7 @@ Notes:
 - Both `sha256` values come from [scripts/update-cask.mjs](scripts/update-cask.mjs), which reads the `digest` field GitHub reports for each uploaded asset — no 40 MB download.
 - `app "AgentDeck.app"` is the only artifact stanza needed. `zap trash` covers the database plus caches, preferences and WebKit data.
 - The build is not notarized, so the cask carries a `caveats` block: `brew install` prints the `xattr -dr com.apple.quarantine` hint, and the README repeats it. Delete the block once signing lands.
-- **The cask is bumped on release**: the `cask` job at the end of `release.yml` runs only when `TAP_TOKEN` (a fine-grained token that can push the tap) exists — it clones the tap, runs `scripts/update-cask.mjs "${GITHUB_REF_NAME}"` and commits only if something changed. Without the token the job prints one line and exits, so forks stay green. To do it by hand: `node scripts/update-cask.mjs v0.2.4 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`.
+- **The cask is bumped on release**: the `cask` job at the end of `release.yml` runs only when `TAP_TOKEN` (a fine-grained token that can push the tap) exists — it clones the tap, runs `scripts/update-cask.mjs "${GITHUB_REF_NAME}"` and commits only if something changed. Without the token the job prints one line and exits, so forks stay green. To do it by hand: `node scripts/update-cask.mjs v0.2.5 --cask ../homebrew-agentdeck/Casks/agentdeck.rb`.
 - Test locally before submitting: `brew install --cask ./Casks/agentdeck.rb && brew uninstall --cask agentdeck && brew audit --new --cask agentdeck && brew style --fix --cask agentdeck`.
 
 ### Checklist for official `homebrew/cask`

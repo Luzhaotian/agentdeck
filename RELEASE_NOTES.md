@@ -2,6 +2,14 @@
 
 一个把本机已有的 CLI agent（Claude Code / Codex / Cursor Agent / Qoder / OpenCode）收进同一个窗口的桌面端：会话、交接、变更、隔离工作树、审批，都在一层里。
 
+### 0.2.5：导入本机历史
+
+- **侧栏新增「导入本机历史」**：读取这个工作区里 Claude Code / Codex / Cursor 已经写下的对话，多选导入成普通会话 —— 之后可以接着在 AgentDeck 里说下一句，而不是回终端复制粘贴。按钮右侧显示可导入的份数（窗口起来后自动刷新，之后每两分钟一次）。
+- **三处来源，全程只读**：`~/.claude/projects/<slug>/*.jsonl`、`~/.codex/sessions/**/rollout-*.jsonl`（按 `session_meta.payload.cwd` 过滤到当前工作区）、`~/.cursor/projects/<slug>/agent-transcripts/*.txt`。导入不会改动原文件。
+- **只留对话，不留噪音**：跳过 sidechain / meta 记录与 slash 命令包装，丢掉 Cursor 的 `[Thinking]` 和工具调用载荷，`user_query` 只去标签；AgentDeck 自己那段 preamble 从「## 当前请求」之后取。
+- **重复导入只是切过去**：已经导过的记录在弹窗里标着「已导入」，再点不会造出第二份。协议里的记录 id 是 `agent:绝对路径`，读之前校验必须落在允许根内，不会变成任意文件读取。
+- 顺手修掉：侧栏的可导入份数以前只在打开弹窗时才刷新，现在窗口一上来就是真实数字。
+
 ### 0.2.4：Claude Code 的逐条审批
 
 - **CLI 也能在执行途中回答权限了**：Claude Code 要跑命令时不再直接执行、也不再被静默拒绝，而是在输入框上方弹出审批卡片。「允许这一条」命令才真正执行，「拒绝」会让模型知道这一步被否了，它会换个做法或停下来问你。
