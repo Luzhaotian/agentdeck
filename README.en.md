@@ -15,6 +15,10 @@ A command deck for coding agents — one window to run Claude Code, Codex, Curso
 
 The sidebar is a probe result, not a list: the installed CLIs with their real versions, a yellow **未登录** badge plus a disabled `+` for a CLI that is installed but logged out, and a greyed "未检测到" row for the rest. The footer shows the live host and the number of detected executors.
 
+![The task board: a goal split into tasks, each in its own worktree](docs/tasks.png)
+
+The `任务` tab is the queue: a goal becomes a handful of tasks, each running in its own `agentdeck/run-*` worktree. The dashed badge means merged; a failed row can discard its worktree.
+
 ![Real git changes for the workspace the agent runs in](docs/changes.png)
 
 ![Clicking a file opens the actual unified patch](docs/patch.png)
