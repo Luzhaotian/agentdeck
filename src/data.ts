@@ -38,6 +38,11 @@ export type Session = {
   state: "running" | "idle";
   /** Sessions whose transcripts were imported into this one. */
   handoffs?: string[];
+  /**
+   * Imported only so another session can hand off from it: resolve it by id for
+   * the summary, but keep it out of the sidebar, which lists real conversations.
+   */
+  hidden?: true;
   /** Session this one was forked from when switching executors. */
   inheritedFrom?: string;
   /** Isolated git worktree this session's turns run in, if the user opted in. */

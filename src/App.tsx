@@ -357,12 +357,16 @@ export default function App() {
     return at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   };
 
-  // Turns a transcript the other CLIs wrote into a normal AgentDeck session, so
-  // the user can keep talking to it here instead of retyping the history.
-  const handleHistoryImport = async (keys: string[]) => {
+  // Turns a transcript the other CLIs wrote into something AgentDeck can use.
+  // "session" makes it a normal conversation; "handoff" keeps it out of the
+  // sidebar and attaches its summary to the session that is open right now.
+  const handleHistoryImport = async (keys: string[], mode: "session" | "handoff" = "session") => {
     const created: Array<{ session: Session; messages: Message[] }> = [];
+    const attached: string[] = [];
+    const target = activeId;
     let lastId = "";
     let total = 0;
+
     for (const key of keys) {
       const reply = await importHistory(key);
       const thread = reply?.thread ?? null;
@@ -375,10 +379,34 @@ export default function App() {
       const duplicated =
         (sameId ? sessions.find((item) => item.id === sameId) : undefined) ??
         sessions.find((item) => item.agent === thread.agent && item.title === thread.title);
+
       if (duplicated) {
+        if (mode === "handoff") {
+          attached.push(duplicated.id);
+          continue;
+        }
+        // It was imported earlier as a handoff source only: promote it into the
+        // sidebar instead of creating a second copy of the same transcript.
+        if (duplicated.hidden) {
+          setSessions((prev) =>
+            prev.map((item) => {
+              if (item.id !== duplicated.id) return item;
+              const { hidden: _hidden, ...rest } = item;
+              return rest;
+            }),
+          );
+        }
         lastId = duplicated.id;
         continue;
       }
+
+      const turns: Message[] = thread.turns.map((turn) => ({
+        id: makeId(),
+        role: turn.role,
+        time: clock(thread.updatedAt),
+        blocks: [{ kind: "text", text: turn.text }],
+      }));
+      const lastReply = [...thread.turns].reverse().find((turn) => turn.role === "assistant");
       const session: Session = {
         ...buildSession(meta),
         id: "h" + Date.now().toString(36) + Math.random().toString(16).slice(2, 6),
@@ -387,20 +415,17 @@ export default function App() {
         model: meta.defaultModel,
         createdAt: thread.updatedAt,
         updatedAt: thread.updatedAt,
+        preview: (lastReply?.text ?? meta.tagline).replace(/\s+/g, " ").slice(0, 60),
+        ...(mode === "handoff" ? { hidden: true as const } : {}),
       };
-      const transcript: Message[] = thread.turns.map((turn) => ({
-        id: makeId(),
-        role: turn.role,
-        time: clock(thread.updatedAt),
-        blocks: [{ kind: "text", text: turn.text }],
-      }));
-      const lastReply = [...thread.turns].reverse().find((turn) => turn.role === "assistant");
-      session.preview = (lastReply?.text ?? meta.tagline).replace(/\s+/g, " ").slice(0, 60);
-      created.push({ session, messages: transcript });
+      created.push({ session, messages: turns });
       setImported((prev) => ({ ...prev, [key]: session.id }));
-      lastId = session.id;
-      total += transcript.length;
+      total += turns.length;
+
+      if (mode === "handoff") attached.push(session.id);
+      else lastId = session.id;
     }
+
     if (created.length > 0) {
       setSessions((prev) => [...created.map((item) => item.session), ...prev]);
       setMessages((prev) => {
@@ -408,11 +433,28 @@ export default function App() {
         for (const item of created) next[item.session.id] = item.messages;
         return next;
       });
-      setNotice(`已导入 ${created.length} 份记录，共 ${total} 条消息`);
       void refreshHistory();
+    }
+
+    if (mode === "handoff") {
+      if (attached.length > 0 && target) {
+        setSessions((prev) =>
+          prev.map((item) =>
+            item.id === target
+              ? { ...item, handoffs: Array.from(new Set([...(item.handoffs ?? []), ...attached])) }
+              : item,
+          ),
+        );
+        setNotice(`已把 ${attached.length} 份本机历史接进当前会话，下一轮请求生效`);
+      } else if (attached.length === 0) {
+        setNotice("选中的记录没读出来，先刷新再试。");
+      }
+    } else if (created.length > 0) {
+      setNotice(`已导入 ${created.length} 份记录，共 ${total} 条消息`);
     } else if (lastId) {
       setNotice("这些记录之前已经导入过了，已帮你切过去。");
     }
+
     if (lastId) setActiveId(lastId);
     setHistoryOpen(false);
   };
@@ -802,13 +844,27 @@ export default function App() {
   };
 
   const removeHandoff = (handoffId: string) => {
-    setSessions((prev) =>
-      prev.map((item) =>
+    const source = sessions.find((item) => item.id === handoffId);
+    const usedElsewhere = sessions.some(
+      (item) => item.id !== activeId && (item.handoffs ?? []).includes(handoffId),
+    );
+    setSessions((prev) => {
+      const next = prev.map((item) =>
         item.id === activeId
           ? { ...item, handoffs: (item.handoffs ?? []).filter((id) => id !== handoffId) }
           : item,
-      ),
-    );
+      );
+      // A transcript imported only for this handoff has nothing else to show.
+      if (source?.hidden && !usedElsewhere) return next.filter((item) => item.id !== handoffId);
+      return next;
+    });
+    if (source?.hidden && !usedElsewhere) {
+      setMessages((prev) => {
+        const next = { ...prev };
+        delete next[handoffId];
+        return next;
+      });
+    }
   };
 
   const switchAgent = (nextAgent: string, ids: string[]) => {
@@ -1145,8 +1201,9 @@ export default function App() {
         loading={historyLoading}
         error={historyError}
         existing={sessions.map((item) => item.agent + "|" + item.title)}
+        canHandoff={Boolean(activeId)}
         onClose={() => setHistoryOpen(false)}
-        onImport={(ids) => void handleHistoryImport(ids)}
+        onImport={(ids, mode) => void handleHistoryImport(ids, mode)}
       />
 
       {notice && (

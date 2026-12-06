@@ -11,8 +11,10 @@ type Props = {
   error?: string | null;
   /** Keys of sessions already on the deck, so repeats are labelled instead of hidden. */
   existing?: string[];
+  /** Whether a session is open to receive a handoff. */
+  canHandoff?: boolean;
   onClose: () => void;
-  onImport: (ids: string[]) => void;
+  onImport: (ids: string[], mode: "session" | "handoff") => void;
 };
 
 const agentLabel: Record<HistorySession["agent"], string> = {
@@ -41,6 +43,7 @@ export function HistoryDialog({
   loading,
   error,
   existing = [],
+  canHandoff = false,
   onClose,
   onImport,
 }: Props) {
@@ -84,8 +87,8 @@ export function HistoryDialog({
           <div className="min-w-0 flex-1">
             <div className="text-[13.5px] font-semibold text-white/90">导入本机历史</div>
             <p className="mt-0.5 text-[10.5px] leading-relaxed text-white/35">
-              读取这个工作区里 Claude Code / Codex / Cursor 已经写下的对话记录，导入成 AgentDeck
-              的会话。只读，不会改动原来的文件。
+              读取这个工作区里 Claude Code / Codex / Cursor 已经写下的对话记录。只读，不会改动
+              原来的文件；导入成会话就可以接着聊，带进当前会话则只作为下一轮的交接摘要。
             </p>
           </div>
           <button
@@ -182,10 +185,26 @@ export function HistoryDialog({
             >
               取消
             </button>
+            {canHandoff && (
+              <button
+                type="button"
+                disabled={selected.length === 0}
+                onClick={() => onImport(selected, "handoff")}
+                title="把记录压缩成一份交接摘要挂到当前会话，不新建会话；下一轮请求生效"
+                className={cn(
+                  "rounded-[9px] border px-3 py-1.5 text-[11px] transition",
+                  selected.length === 0
+                    ? "cursor-not-allowed border-white/[0.06] text-white/20"
+                    : "border-[#b48cff]/25 text-[#c4a7ff] hover:bg-[#b48cff]/[0.08]",
+                )}
+              >
+                带进当前会话
+              </button>
+            )}
             <button
               type="button"
               disabled={selected.length === 0}
-              onClick={() => onImport(selected)}
+              onClick={() => onImport(selected, "session")}
               className={cn(
                 "flex items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-[11px] font-medium transition",
                 selected.length === 0

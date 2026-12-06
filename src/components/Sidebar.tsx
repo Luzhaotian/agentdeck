@@ -122,9 +122,12 @@ export function Sidebar({
   }, []);
 
   const filtered = useMemo(() => {
+    // Sessions imported purely as handoff sources have no row of their own; they
+    // are still in `sessions` so the handoff summary can resolve their title.
+    const visible = sessions.filter((item) => !item.hidden);
     const q = query.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter(
+    if (!q) return visible;
+    return visible.filter(
       (item) => item.title.toLowerCase().includes(q) || item.preview.toLowerCase().includes(q),
     );
   }, [sessions, query]);
