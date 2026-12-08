@@ -9,7 +9,7 @@
     "typecheck:daemon": "tsc --noEmit -p tsconfig.daemon.json",
     "check": "npm run build && npm run typecheck:daemon",
     "preview": "vite preview",
-    "tauri": "tauri",
+    "tauri": "bash scripts/check-rust.sh tauri",
     "daemon:dev": "bun run daemon/src/index.ts",
     "daemon:build": "bash scripts/build-sidecar.sh",
     "test": "bun test tests",
