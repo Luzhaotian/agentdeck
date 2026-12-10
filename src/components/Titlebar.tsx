@@ -34,7 +34,7 @@ export function Titlebar({
         <div className="flex items-center gap-1 text-[9.5px] tracking-[0.02em] text-white/28">
           <span>agentdeck</span>
           <ChevronRight size={9} className="text-white/18" />
-          <span className="truncate">sessions</span>
+          <span className="truncate">会话</span>
         </div>
         <div className="mt-[1px] flex items-center gap-2">
           <h1 className="max-w-[340px] truncate text-[13px] font-semibold tracking-[-0.01em] text-white/88">
@@ -42,13 +42,13 @@ export function Titlebar({
           </h1>
           <span
             className={cn(
-              "rounded-[4px] px-1.5 py-[1px] text-[8.5px] font-medium uppercase tracking-[0.1em]",
+              "rounded-[4px] px-1.5 py-[1px] text-[8.5px] font-medium tracking-[0.02em]",
               session.state === "running"
                 ? "bg-[#7fd4c1]/10 text-[#7fd4c1]"
                 : "bg-white/[0.05] text-white/30",
             )}
           >
-            {session.state === "running" ? "running" : "idle"}
+            {session.state === "running" ? "运行中" : "空闲"}
           </span>
         </div>
       </div>

@@ -188,9 +188,7 @@ export function Sidebar({
             <div className="text-[13px] font-semibold tracking-[-0.015em] text-white/92">
               AgentDeck
             </div>
-            <div className="text-[9.5px] uppercase tracking-[0.14em] text-white/28">
-              command deck
-            </div>
+            <div className="text-[9.5px] tracking-[0.04em] text-white/28">指挥台</div>
           </div>
         )}
         {!collapsed && (
@@ -511,8 +509,8 @@ export function Sidebar({
                                     {session.title}
                                   </span>
                                   {session.state === "running" && (
-                                    <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold uppercase tracking-[0.08em] text-[#7fd4c1]">
-                                      live
+                                    <span className="shrink-0 rounded-[3px] bg-[#7fd4c1]/10 px-1 text-[8px] font-semibold tracking-[0.02em] text-[#7fd4c1]">
+                                      进行中
                                     </span>
                                   )}
                                 </span>

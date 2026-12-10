@@ -543,7 +543,7 @@ export function SettingsDialog({
           </div>
 
           <div className="flex items-center gap-2 border-t border-white/[0.07] px-5 py-3.5">
-            <span className="text-[9.5px] text-white/25">保存后侧栏会多出对应分组 · ⌘↩ 保存</span>
+            <span className="text-[9.5px] text-white/25">保存后侧栏会多出对应分组 · ⌘↵ 保存</span>
             <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"

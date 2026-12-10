@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Luzhaotian/agentdeck/main/scripts/install.sh | bash
 #
 # Options (env vars):
-#   AGENTD_VERSION=v0.2.1   pin a tag instead of the latest release
+#   AGENTD_VERSION=v0.2.6   pin a tag instead of the latest release
 #   AGENTD_DEST=/Applications
 #
 # The build is unsigned, so the quarantine flag has to be cleared; Gatekeeper
