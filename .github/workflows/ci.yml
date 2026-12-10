@@ -68,6 +68,11 @@ jobs:
             git fetch origin "${{ github.base_ref }}" --depth=1
           elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
             base="${{ github.event.before }}"
+            # Force-push rewrites history; github.event.before may no longer exist.
+            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              echo "base $base is unreachable (likely force-push); falling back to HEAD~1"
+              base="HEAD~1"
+            fi
           else
             base="HEAD~1"
           fi
