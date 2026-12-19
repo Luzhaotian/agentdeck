@@ -31,11 +31,11 @@ npm run daemon:build   # 编译 sidecar 到 src-tauri/binaries/agentd-<triple>�
 npm run tauri dev      # 编译 Rust 并打开原生窗口
 ```
 
-窗口出现后左下角显示 `agentd 0.2.6`，侧栏列出发掘到的执行器。也可以单独跑 sidecar：
+窗口出现后左下角显示 `agentd 0.2.7`，侧栏列出发掘到的执行器。也可以单独跑 sidecar：
 
 ```bash
 npm run daemon:dev     # 打印 {"event":"listening","port":…,"token":…}
-curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.6","db":true}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.7","db":true}
 ```
 
 ### 改了哪里要做什么

@@ -31,11 +31,11 @@ npm run daemon:build   # compile the sidecar to src-tauri/binaries/agentd-<tripl
 npm run tauri dev      # compile Rust and open the native window
 ```
 
-When the window opens, the bottom-left reads `agentd 0.2.6` and the sidebar lists the executors it found. You can also run the sidecar alone:
+When the window opens, the bottom-left reads `agentd 0.2.7` and the sidebar lists the executors it found. You can also run the sidecar alone:
 
 ```bash
 npm run daemon:dev     # prints {"event":"listening","port":…,"token":…}
-curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.6","db":true}
+curl -s 127.0.0.1:<port>/health   # {"ok":true,"version":"0.2.7","db":true}
 ```
 
 ### What to do after a change
