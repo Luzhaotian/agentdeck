@@ -9,7 +9,7 @@ type Props = {
   model: string;
   onChange: (agentId: string, model: string) => void;
   className?: string;
-  /** CLI executors plus API providers; defaults to the built-in CLIs. */
+  /** CLI executors; defaults to the built-in CLIs. */
   catalog?: Agent[];
 };
 

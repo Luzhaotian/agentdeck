@@ -7,17 +7,6 @@ import { AcpClient } from "./acp";
 import { listHistory, readHistory } from "./history";
 import { execArgv as execArgvShared, IS_WINDOWS } from "./exec";
 import { describeCall, runPermissionMcp, TOOL_NAME as PERMISSION_TOOL } from "./permission-mcp";
-import { Orchestrator, parsePlan, type AgentRef, type PlanItem, type Task } from "./orchestrator";
-import { secretDelete, secretGet, secretSet } from "./secrets";
-import { runCliTurn } from "./turns";
-import {
-  emptySettings,
-  listModels,
-  normalizeSettings,
-  runProviderTurn,
-  type ProviderConfig,
-  type Settings,
-} from "./providers";
 
 // Claude Code starts this binary again as an MCP server whenever a turn asks
 // for per-request approvals (`--permission-prompt-tool`), so that mode has to
@@ -36,8 +25,6 @@ type SocketData = {
   child?: ReturnType<typeof Bun.spawn>;
   /** Set while an ACP conversation owns this socket. */
   acp?: AcpClient;
-  /** Set while an API-key provider (direct HTTP) owns this socket. */
-  abort?: AbortController;
   cancelled?: boolean;
   /** UI session this socket speaks for, so a permission reply can be routed. */
   owner?: string;
@@ -163,10 +150,6 @@ type PromptPayload = {
   worktree?: string;
   /** Run the CLI without permission prompts (Bash, git, tests). */
   autoApprove?: boolean;
-  /** `provider:<id>` agents carry their connection inline or by id. */
-  provider?: unknown;
-  /** System prompt sent to API-key providers (CLIs ignore it). */
-  system?: string;
   /** AgentDeck session id, used to resume an ACP session across turns. */
   session?: string;
 };
@@ -370,90 +353,6 @@ try {
   );
 } catch (error) {
   console.error("agentd: sqlite unavailable", error);
-}
-
-// API keys live outside the session snapshot on purpose: the snapshot is a
-// rebuildable UI cache that the window rewrites every 700 ms, and a provider
-// key is a credential the user typed once. A separate row keeps keys out of
-// anything that later exports sessions.
-/** Reads the persisted blob without the keys the keychain owns. */
-function readSettingsRow(): Settings {
-  if (!db) return emptySettings();
-  try {
-    db.run(
-      "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT NOT NULL)",
-    );
-    const row = db.query("SELECT json FROM settings WHERE id = 1").get() as { json: string } | null;
-    return row ? normalizeSettings(JSON.parse(row.json)) : emptySettings();
-  } catch {
-    return emptySettings();
-  }
-}
-
-/** Fills keys back from the keychain so callers always see a complete provider. */
-function withSecrets(settings: Settings): Settings {
-  for (const provider of settings.providers) {
-    if (!provider.apiKey) {
-      const stored = secretGet(provider.id);
-      if (stored) {
-        provider.apiKey = stored;
-        provider.hasKey = true;
-      }
-    }
-  }
-  return settings;
-}
-
-function loadSettings(): Settings {
-  return withSecrets(readSettingsRow());
-}
-
-function saveSettings(raw: unknown): Settings {
-  const settings = normalizeSettings(raw);
-  // Providers the user removed this round: their keychain items go with them.
-  const stale = new Set(readSettingsRow().providers.map((provider) => provider.id));
-
-  for (const provider of settings.providers) {
-    stale.delete(provider.id);
-    if (provider.apiKey) {
-      // Move the key out of the blob; if the keychain refuses, keep it inline
-      // so the provider still works and the blob stays honest about it.
-      if (secretSet(provider.id, provider.apiKey)) {
-        provider.apiKey = "";
-        provider.hasKey = true;
-      }
-    } else if (secretGet(provider.id)) {
-      provider.hasKey = true;
-    }
-  }
-  for (const gone of stale) secretDelete(gone);
-
-  if (db) {
-    db.run(
-      "INSERT INTO settings (id, json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
-      [JSON.stringify(settings), new Date().toISOString()],
-    );
-  }
-  // The window edits keys, so it gets them back; only the row omits them.
-  return withSecrets(settings);
-}
-
-/** Resolves the provider a prompt names, preferring the inline copy (the
- *  window always has the freshest key) over the saved default. */
-function resolveProvider(agent: string, inline: unknown): ProviderConfig | null {
-  const id = agent.startsWith("provider:") ? agent.slice("provider:".length) : "";
-  if (!id) return null;
-  if (inline) {
-    const parsed = normalizeSettings({ providers: [inline] }).providers[0];
-    if (parsed && parsed.id === id) {
-      // The window only holds the key it typed this session; after a restart
-      // it sends the provider without one, so fall back to the keychain.
-      if (!parsed.apiKey) parsed.apiKey = secretGet(id) ?? "";
-      if (parsed.apiKey) parsed.hasKey = true;
-      return parsed;
-    }
-  }
-  return loadSettings().providers.find((item) => item.id === id) ?? null;
 }
 
 function loadSnapshot() {
@@ -994,216 +893,6 @@ function detectAgentsCached() {
   });
 }
 
-/** Detection plus the API-key providers the user configured (never the keys). */
-async function detectionWithProviders() {
-  const detection = await detectAgentsCached();
-  const providers = loadSettings().providers.map((provider) => ({
-    id: provider.id,
-    name: provider.name,
-    protocol: provider.protocol,
-    baseUrl: provider.baseUrl,
-    models: provider.models,
-    defaultModel: provider.defaultModel,
-    color: provider.color,
-    hasKey: Boolean(provider.apiKey),
-  }));
-  return { ...detection, providers };
-}
-
-// ---------------------------------------------------------------------------
-// Task orchestration
-//
-// A goal becomes a handful of tasks; each task runs in its own worktree on
-// whichever installed agent is free. The scheduler itself lives in
-// orchestrator.ts and knows nothing about processes, so everything that needs
-// a CLI (planning prompt, argv, worktree, cancel) is wired up here.
-// ---------------------------------------------------------------------------
-
-/** Sockets that subscribed to task progress, for the push updates below. */
-const taskListeners = new Set<Bun.ServerWebSocket<SocketData>>();
-
-/** Agents whose CLI can be driven headlessly today (ACP agents are per-turn). */
-const CLI_TASK_AGENTS = new Set(["claude", "codex", "cursor"]);
-
-function loadTasks(): Task[] {
-  if (!db) return [];
-  try {
-    db.run(
-      "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at TEXT NOT NULL)",
-    );
-    const row = db.query("SELECT json FROM tasks WHERE id = 1").get() as { json: string } | null;
-    return row ? (JSON.parse(row.json) as Task[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveTasks(tasks: Task[]) {
-  if (!db) return;
-  try {
-    db.run(
-      "INSERT INTO tasks (id, json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
-      [JSON.stringify(tasks), new Date().toISOString()],
-    );
-  } catch (error) {
-    console.error("agentd: could not save tasks", error);
-  }
-}
-
-async function taskAgents(): Promise<AgentRef[]> {
-  const detection = await detectionWithProviders();
-  return detection.agents
-    .filter(
-      (agent) =>
-        agent.found && agent.wired && agent.auth !== "missing" && CLI_TASK_AGENTS.has(agent.id),
-    )
-    .map((agent) => ({
-      id: agent.id,
-      label: agent.version ? `${agent.name} ${agent.version}` : agent.name,
-    }));
-}
-
-function planPrompt(goal: string) {
-  return [
-    "你是 AgentDeck 的任务规划器。",
-    "把下面的目标拆成 1-6 个可以独立执行的任务，每个任务会交给一个执行器单独跑、各自在自己的工作树里。",
-    "只输出 JSON 数组，不要解释，不要 Markdown 代码块：",
-    '[{"title":"30 字以内的短标题","detail":"给执行器的完整指令，写清上下文和验收标准"}]',
-    "AGENTD_PLAN_V1",
-    "",
-    "目标：",
-    goal,
-  ].join("\n");
-}
-
-function taskPrompt(task: Task) {
-  return [
-    "你在 AgentDeck 里负责一个任务，独立完成它并给出结论。",
-    `总目标：${task.goal}`,
-    `任务：${task.title}`,
-    task.detail,
-    "完成后用几句话说明改了什么、怎么验证的。",
-  ].join("\n\n");
-}
-
-/** Absolute binary for an agent, honoring the AGENTD_BIN_<AGENT> test hook. */
-function cliArgv(agentId: string, args: string[]): string[] {
-  const override = process.env[`AGENTD_BIN_${agentId.toUpperCase()}`]?.trim();
-  const head = override || resolveBinary(args[0]) || args[0];
-  return execArgv([head, ...args.slice(1)]);
-}
-
-async function planGoal(goal: string): Promise<PlanItem[]> {
-  const agents = await taskAgents();
-  if (!agents.length) {
-    throw new Error("本机没有可用执行器：需要已安装、已登录的 claude / codex / cursor-agent");
-  }
-  // Prefer the strongest planner we have, then fall back to whatever is there.
-  const planner =
-    ["claude", "codex", "cursor"]
-      .map((id) => agents.find((agent) => agent.id === id))
-      .find(Boolean) ?? agents[0];
-  const command = buildCommand(
-    { agent: planner.id, text: planPrompt(goal), autoApprove: true } as PromptPayload,
-    workspace,
-  );
-  const result = await runCliTurn({
-    argv: cliArgv(planner.id, command.args),
-    label: planner.label,
-    cwd: workspace,
-    timeoutMs: 180_000,
-  });
-  if (result.error) throw new Error(result.error);
-  return parsePlan(result.text);
-}
-
-const orchestrator = new Orchestrator({
-  agents: taskAgents,
-  plan: planGoal,
-  onChange: () => {
-    const tasks = orchestrator.list();
-    saveTasks(tasks);
-    const message = JSON.stringify({
-      type: "tasks",
-      tasks,
-      planning: orchestrator.planning,
-    });
-    for (const socket of taskListeners) {
-      try {
-        socket.send(message);
-      } catch {
-        taskListeners.delete(socket);
-      }
-    }
-  },
-  run: async (task, agent, signal) => {
-    // Every task gets its own worktree, so two agents running at once cannot
-    // edit each other's files. A failed worktree falls back to the workspace.
-    const tree = worktreeCreate(workspace);
-    if (tree.ok) task.worktree = { path: tree.path, branch: tree.branch };
-    const cwd = tree.ok ? tree.path : workspace;
-    const command = buildCommand(
-      { agent: agent.id, text: taskPrompt(task), autoApprove: true } as PromptPayload,
-      cwd,
-    );
-    try {
-      const result = await runCliTurn({
-        argv: cliArgv(agent.id, command.args),
-        label: agent.label,
-        cwd,
-        signal,
-        timeoutMs: 30 * 60_000,
-      });
-      return { text: result.text, error: result.error };
-    } finally {
-      // A cancelled task should not leave a checkout behind. worktreeRemove
-      // refuses a dirty tree, so unfinished edits stay recoverable.
-      if (signal.aborted && task.worktree) {
-        worktreeRemove(workspace, task.worktree.path, task.worktree.branch);
-      }
-    }
-  },
-});
-
-orchestrator.load(loadTasks());
-
-/**
- * Merge one finished task branch back into the workspace. Conflicts abort the
- * merge rather than leaving the user mid-merge with no UI to resolve it.
- */
-function mergeTask(id: string): { ok: boolean; error?: string } {
-  const task = orchestrator.list().find((item) => item.id === id);
-  if (!task) return { ok: false, error: "没有这个任务" };
-  if (task.status !== "done") return { ok: false, error: "只有已完成的任务可以合并" };
-  if (task.merged) return { ok: false, error: "这个任务已经合并过了" };
-  if (!task.worktree) return { ok: false, error: "这个任务没有工作树，没有可合并的分支" };
-
-  const dirty = git(["status", "--porcelain"], workspace);
-  if (dirty.code === 0 && dirty.out.trim()) {
-    return { ok: false, error: "主工作区还有未提交改动，先提交或暂存，再合并任务分支。" };
-  }
-
-  const branch = task.worktree.branch;
-  const merge = git(
-    ["merge", "--no-ff", "-m", `merge ${branch}（AgentDeck 任务：${task.title}）`, branch],
-    workspace,
-  );
-  if (merge.code !== 0) {
-    git(["merge", "--abort"], workspace);
-    return { ok: false, error: merge.err.trim().slice(0, 400) || "合并冲突，已回滚" };
-  }
-
-  // The branch is in; the checkout is disposable now unless it still holds
-  // uncommitted work (worktreeRemove refuses a dirty tree).
-  const removed = worktreeRemove(workspace, task.worktree.path, branch);
-  task.merged = true;
-  // Only drop the branch from the row when it is really gone; a dirty tree
-  // survives the removal, and the row should keep pointing at those edits.
-  if (removed.ok) task.worktree = undefined;
-  orchestrator.touch();
-  return { ok: true };
-}
-
 const server = Bun.serve<SocketData>({
   hostname: "127.0.0.1",
   port,
@@ -1235,7 +924,7 @@ const server = Bun.serve<SocketData>({
     }
 
     if (url.pathname === "/agents") {
-      return detectionWithProviders().then((detection) => Response.json(detection));
+      return detectAgentsCached().then((detection) => Response.json(detection));
     }
 
     if (url.pathname === "/git/diff") {
@@ -1295,13 +984,12 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type === "agents") {
         try {
-          const detection = await detectionWithProviders();
+          const detection = await detectAgentsCached();
           send(ws, { type: "agents", ...detection });
         } catch (error) {
           send(ws, {
             type: "agents",
             agents: [],
-            providers: [],
             env: null,
             error: error instanceof Error ? error.message : String(error),
           });
@@ -1309,83 +997,6 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
-      if (payload.type === "tasks") {
-        // Register for push updates before answering, so a task that finishes
-        // between the snapshot and the reply is not missed.
-        taskListeners.add(ws);
-        send(ws, { type: "tasks", tasks: orchestrator.list(), planning: orchestrator.planning });
-        return;
-      }
-
-      if (payload.type === "orchestrate") {
-        const goal = String((payload as { goal?: string }).goal ?? "");
-        const autoApprove = (payload as { autoApprove?: boolean }).autoApprove === true;
-        const result = await orchestrator.start(goal, { autoApprove });
-        send(ws, {
-          type: "orchestrate-result",
-          ...result,
-          tasks: orchestrator.list(),
-          planning: orchestrator.planning,
-        });
-        return;
-      }
-
-      if (payload.type === "task-cancel") {
-        const id = String((payload as { id?: string }).id ?? "");
-        const result = orchestrator.cancel(id);
-        send(ws, { type: "task-cancel-result", ...result, tasks: orchestrator.list() });
-        return;
-      }
-
-      if (payload.type === "task-merge") {
-        const id = String((payload as { id?: string }).id ?? "");
-        const result = mergeTask(id);
-        send(ws, { type: "task-merge-result", ...result, tasks: orchestrator.list() });
-        return;
-      }
-      if (payload.type === "task-discard") {
-        const id = String((payload as { id?: string }).id ?? "");
-        const task = orchestrator.list().find((item) => item.id === id);
-        if (!task) {
-          send(ws, { type: "task-discard-result", ok: false, error: "没有这个任务" });
-          return;
-        }
-        if (!task.worktree) {
-          send(ws, {
-            type: "task-discard-result",
-            ok: false,
-            error: "这个任务没有留下工作树",
-            tasks: orchestrator.list(),
-          });
-          return;
-        }
-        // A failed run keeps its checkout so the edits stay inspectable; this
-        // is the way out when the user decides they are not worth keeping.
-        const removed = worktreeRemove(workspace, task.worktree.path, task.worktree.branch);
-        if (!removed.ok) {
-          send(ws, {
-            type: "task-discard-result",
-            ok: false,
-            error: removed.error,
-            tasks: orchestrator.list(),
-          });
-          return;
-        }
-        task.worktree = undefined;
-        orchestrator.touch();
-        send(ws, { type: "task-discard-result", ok: true, tasks: orchestrator.list() });
-        return;
-      }
-      if (payload.type === "tasks-clear") {
-        const result = orchestrator.clear();
-        send(ws, {
-          type: "tasks",
-          tasks: orchestrator.list(),
-          planning: orchestrator.planning,
-          ...result,
-        });
-        return;
-      }
       if (payload.type === "git") {
         const cwd = (payload as { cwd?: string }).cwd?.trim() || workspace;
         try {
@@ -1486,48 +1097,6 @@ const server = Bun.serve<SocketData>({
         return;
       }
 
-      if (payload.type === "settings-get") {
-        send(ws, { type: "settings", settings: loadSettings() });
-        return;
-      }
-
-      if (payload.type === "settings-save") {
-        try {
-          const settings = saveSettings((payload as { settings?: unknown }).settings);
-          send(ws, { type: "settings", settings });
-        } catch (error) {
-          send(ws, {
-            type: "settings",
-            settings: loadSettings(),
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        return;
-      }
-
-      if (payload.type === "provider-models") {
-        try {
-          const provider = resolveProvider(
-            `provider:${String((payload as { provider?: { id?: string } }).provider?.id ?? "")}`,
-            (payload as { provider?: unknown }).provider,
-          );
-          if (!provider) throw new Error("找不到这个供应商的配置");
-          send(ws, {
-            type: "provider-models",
-            id: provider.id,
-            models: await listModels(provider),
-          });
-        } catch (error) {
-          send(ws, {
-            type: "provider-models",
-            id: String((payload as { provider?: { id?: string } }).provider?.id ?? ""),
-            models: [],
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        return;
-      }
-
       if (payload.type === "permission-reply") {
         const id = Number(payload.id);
         const optionId = (payload as { optionId?: string | null }).optionId ?? null;
@@ -1538,14 +1107,6 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type === "cancel") {
         refusePending(ws);
-        if (ws.data.abort) {
-          const abort = ws.data.abort;
-          ws.data.abort = undefined;
-          ws.data.cancelled = true;
-          abort.abort();
-          send(ws, { type: "done", cancelled: true });
-          return;
-        }
         if (ws.data.acp) {
           const acp = ws.data.acp;
           ws.data.acp = undefined;
@@ -1578,7 +1139,7 @@ const server = Bun.serve<SocketData>({
 
       if (payload.type !== "prompt") return;
 
-      if (ws.data.child || ws.data.acp || ws.data.abort) {
+      if (ws.data.child || ws.data.acp) {
         send(ws, { type: "error", message: "这个连接上已经有一个任务在运行" });
         return;
       }
@@ -1586,55 +1147,6 @@ const server = Bun.serve<SocketData>({
       // A session pinned to a worktree runs there; otherwise the workspace root.
       const cwd = sessionCwd(payload.cwd, (payload as { worktree?: string }).worktree);
       ws.data.cancelled = false;
-
-      // API-key providers: no process to spawn, just one HTTPS request. It has
-      // no local tools, so it is a chat backend rather than a coding agent —
-      // the prompt is the same composed transcript the CLIs receive.
-      const agentName = (payload.agent ?? "").toLowerCase();
-      if (agentName.startsWith("provider:") || (payload as { provider?: unknown }).provider) {
-        const provider = resolveProvider(
-          String(payload.agent ?? ""),
-          (payload as { provider?: unknown }).provider,
-        );
-        if (!provider) {
-          send(ws, { type: "error", message: "找不到这个供应商的配置，先在设置里重新保存一次。" });
-          return;
-        }
-        const model = String(payload.model ?? "").trim() || provider.defaultModel;
-        const controller = new AbortController();
-        ws.data.abort = controller;
-        send(ws, { type: "started", agent: `${provider.name} · ${model}`, cwd });
-        send(ws, { type: "meta", model, cwd });
-        let streamed = false;
-        try {
-          await runProviderTurn(
-            {
-              provider,
-              model,
-              prompt: String(payload.text ?? ""),
-              system: payload.system,
-              signal: controller.signal,
-            },
-            {
-              onText: (text) => {
-                streamed = true;
-                send(ws, { type: "chunk", text });
-              },
-            },
-          );
-          if (ws.data.cancelled) return;
-          if (!streamed) send(ws, { type: "error", message: `${provider.name} 没有返回文本` });
-          else send(ws, { type: "done", stopReason: "end_turn" });
-        } catch (error) {
-          if (!ws.data.cancelled) {
-            const message = error instanceof Error ? error.message : String(error);
-            send(ws, { type: "error", message: `${provider.name}：${message}` });
-          }
-        } finally {
-          if (ws.data.abort === controller) ws.data.abort = undefined;
-        }
-        return;
-      }
 
       const acpSpec = ACP_AGENTS[(payload.agent ?? "").toLowerCase()];
       if (acpSpec) {
@@ -1905,7 +1417,6 @@ const server = Bun.serve<SocketData>({
       }
     },
     close(ws) {
-      taskListeners.delete(ws);
       if (ws.data.owner && sessionSockets.get(ws.data.owner) === ws) {
         sessionSockets.delete(ws.data.owner);
       }
@@ -1914,10 +1425,6 @@ const server = Bun.serve<SocketData>({
       ws.data.child = undefined;
       ws.data.acp?.kill();
       ws.data.acp = undefined;
-      // An open provider request would otherwise keep streaming into a socket
-      // nobody is reading.
-      ws.data.abort?.abort();
-      ws.data.abort = undefined;
     },
   },
 });
@@ -1931,8 +1438,3 @@ console.log(
     db: Boolean(db),
   }),
 );
-
-// A queued task may be waiting for a busy agent, so retry periodically in
-// addition to the ticks fired when a task starts or finishes.
-void orchestrator.tick();
-setInterval(() => void orchestrator.tick(), 3000);

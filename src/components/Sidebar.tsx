@@ -9,7 +9,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Settings2,
   Sparkles,
   TerminalSquare,
   Trash2,
@@ -28,7 +27,7 @@ type Props = {
   collapsed: boolean;
   /** Real CLI detection from agentd; null while loading / when it is offline. */
   detection: Record<string, DetectedAgent> | null;
-  /** CLI executors plus the API providers from Settings. */
+  /** Executor catalog for names and badges. */
   catalog: Agent[];
   env: EnvInfo | null;
   branch: string | null;
@@ -39,7 +38,6 @@ type Props = {
   /** Transcripts already on disk for this workspace (Claude Code / Codex / Cursor). */
   historyCount: number;
   onOpenHistory: () => void;
-  onOpenSettings: () => void;
   /** Renames a session; an empty title is ignored by the caller. */
   onRename: (id: string, title: string) => void;
   /** Removes a session and its transcript. */
@@ -65,7 +63,6 @@ export function Sidebar({
   onOpenHandoff,
   historyCount,
   onOpenHistory,
-  onOpenSettings,
   onRename,
   onDelete,
 }: Props) {
@@ -144,13 +141,9 @@ export function Sidebar({
   }, [filtered]);
 
   /* Only groups whose CLI exists on this machine get a header; while detection
-     is still loading we keep the known set so the panel is not empty. API-key
-     providers are always "installed" once configured. */
+     is still loading we keep the known set so the panel is not empty. */
   const isInstalled = useCallback(
-    (agent: Agent) => {
-      if (agent.kind === "api") return true;
-      return detection ? Boolean(detection[agent.id]?.found) : true;
-    },
+    (agent: Agent) => (detection ? Boolean(detection[agent.id]?.found) : true),
     [detection],
   );
   const installed = useMemo(
@@ -158,7 +151,7 @@ export function Sidebar({
     [catalog, isInstalled],
   );
   const missing = useMemo(
-    () => catalog.filter((agent) => agent.kind === "cli" && !isInstalled(agent)),
+    () => catalog.filter((agent) => !isInstalled(agent)),
     [catalog, isInstalled],
   );
 
@@ -317,11 +310,6 @@ export function Sidebar({
                     <span className="min-w-0 shrink truncate text-[10.5px] font-medium tracking-[0.01em] text-white/45">
                       {agent.name}
                     </span>
-                    {agent.kind === "api" && (
-                      <span className="shrink-0 rounded-[3px] bg-[#8fa8ff]/10 px-1 text-[8px] text-[#a3b7ff]">
-                        API
-                      </span>
-                    )}
                     {detected?.version && (
                       <span
                         title={`${detected.path ?? agent.id} · ${detected.version}`}
@@ -389,13 +377,11 @@ export function Sidebar({
 
               {items.length === 0 && !collapsed && !query && !isFolded && (
                 <div className="px-2 py-1.5 text-[9.5px] leading-relaxed text-white/18">
-                  {agent.kind === "api"
-                    ? "暂无会话"
-                    : !detected?.path
-                      ? "未检测到可执行文件"
-                      : loggedOut
-                        ? "未登录，暂不能新建会话"
-                        : "暂无会话"}
+                  {!detected?.path
+                    ? "未检测到可执行文件"
+                    : loggedOut
+                      ? "未登录，暂不能新建会话"
+                      : "暂无会话"}
                 </div>
               )}
 
@@ -617,14 +603,6 @@ export function Sidebar({
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                title="设置 · API Key 供应商、自定义模型"
-                className="no-drag flex h-7 w-7 items-center justify-center rounded-md text-white/30 transition hover:bg-white/[0.06] hover:text-white/65"
-              >
-                <Settings2 size={14} />
-              </button>
               <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1">
                 <div className="flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-br from-[#f0c9a0] to-[#c78d8d] text-[9px] font-semibold text-[#2a1c16]">
                   {initials(env?.user ?? "me")}
@@ -642,14 +620,6 @@ export function Sidebar({
           </>
         ) : (
           <div className="flex flex-col items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              title="设置"
-              className="no-drag flex h-7 w-7 items-center justify-center rounded-md text-white/30 transition hover:bg-white/[0.06] hover:text-white/65"
-            >
-              <Settings2 size={14} />
-            </button>
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#f0c9a0] to-[#c78d8d] text-[9px] font-semibold text-[#2a1c16]">
               {initials(env?.user ?? "me")}
             </span>

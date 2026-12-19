@@ -13,17 +13,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Agent, Block, Message, Session } from "../data";
 import { agents } from "../data";
 import { messageText } from "../lib/context";
-import { loadGitDiff, loadGitState, type GitDiff, type GitState, type Task } from "../lib/daemon";
+import { loadGitDiff, loadGitState, type GitDiff, type GitState } from "../lib/daemon";
 import { cn } from "../lib/cn";
 import { AgentBadge } from "./AgentBadge";
-import { TasksTab } from "./TasksTab";
 
-type Tab = "context" | "changes" | "tasks" | "plan";
+type Tab = "context" | "changes" | "plan";
 
 const tabs: { id: Tab; label: string }[] = [
   { id: "context", label: "上下文" },
   { id: "changes", label: "变更" },
-  { id: "tasks", label: "任务" },
   { id: "plan", label: "计划" },
 ];
 
@@ -34,17 +32,8 @@ type Props = {
   messages: Message[];
   sessions: Session[];
   onRemoveHandoff: (id: string) => void;
-  /** CLI executors plus API providers, for names and badges. */
+  /** Executor metadata for names and badges. */
   catalog?: Agent[];
-  tasks: Task[];
-  taskPlanning: boolean;
-  taskBusy: boolean;
-  autoApprove: boolean;
-  onDispatch: (goal: string) => void;
-  onCancelTask: (id: string) => void;
-  onMergeTask: (id: string) => void;
-  onDiscardTask: (id: string) => void;
-  onClearTasks: () => void;
 };
 
 export function ContextPanel({
@@ -55,15 +44,6 @@ export function ContextPanel({
   sessions,
   onRemoveHandoff,
   catalog = agents,
-  tasks,
-  taskPlanning,
-  taskBusy,
-  autoApprove,
-  onDispatch,
-  onCancelTask,
-  onMergeTask,
-  onDiscardTask,
-  onClearTasks,
 }: Props) {
   const [tab, setTab] = useState<Tab>("context");
   if (!open) return null;
@@ -107,19 +87,6 @@ export function ContextPanel({
         )}
         {tab === "changes" && (
           <ChangesTab messages={messages} active cwd={session.worktree?.path} />
-        )}
-        {tab === "tasks" && (
-          <TasksTab
-            tasks={tasks}
-            planning={taskPlanning}
-            autoApprove={autoApprove}
-            busy={taskBusy}
-            onDispatch={onDispatch}
-            onCancel={onCancelTask}
-            onMerge={onMergeTask}
-            onDiscard={onDiscardTask}
-            onClear={onClearTasks}
-          />
         )}
         {tab === "plan" && <PlanTab messages={messages} />}
       </div>

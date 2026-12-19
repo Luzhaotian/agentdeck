@@ -1,21 +1,11 @@
 #!/usr/bin/env bun
-// Stand-in for `claude -p … --output-format stream-json`, used by the
-// orchestration probe so scheduling can be tested without a real model.
-//
-// It answers a planner prompt (contains AGENTD_PLAN_V1) with a JSON plan and
-// anything else with a short task result, both as stream-json deltas.
+// Stand-in for `claude -p … --output-format stream-json`, used by
+// tests/daemon-prompt.test.ts to exercise streaming, the cwd override and
+// cancel without calling a real model.
 
 const text = process.argv.slice(2).join(" ");
 
-const plan = [
-  { title: "读一遍入口", detail: "阅读 daemon/src/index.ts 的 websocket 分支，列出三种消息类型。" },
-  { title: "补一条测试", detail: "为 parsePlan 写一个用例：模型把 JSON 包在说明文字里。" },
-  { title: "写变更说明", detail: "在 README 的路线图里补一行编排状态。" },
-];
-
-const answer = text.includes("AGENTD_PLAN_V1")
-  ? JSON.stringify(plan)
-  : `mock 执行完成：${text.replace(/\s+/g, " ").slice(0, 40)}`;
+const answer = `mock 执行完成：${text.replace(/\s+/g, " ").slice(0, 40)}`;
 
 const emit = (event: unknown) => process.stdout.write(JSON.stringify(event) + "\n");
 

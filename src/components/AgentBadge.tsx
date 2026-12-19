@@ -10,7 +10,7 @@ export function AgentBadge({
   agentId: string;
   size?: number;
   className?: string;
-  /** Full catalog (CLIs + API providers); defaults to the built-in CLIs. */
+  /** Full catalog of CLI executors; defaults to the built-in CLIs. */
   catalog?: Agent[];
 }) {
   const agent = catalog.find((item) => item.id === agentId) ?? catalog[0] ?? agents[0];

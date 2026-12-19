@@ -5,44 +5,27 @@ import { Composer } from "./components/Composer";
 import { ContextPanel } from "./components/ContextPanel";
 import { HandoffDialog, type HandoffMode } from "./components/HandoffDialog";
 import { HistoryDialog } from "./components/HistoryDialog";
-import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
 import type { Agent, Message, Session } from "./data";
-import { agentCatalog, agents } from "./data";
+import { agents } from "./data";
 import { buildPrompt, isQuotaError, messageText } from "./lib/context";
 import {
-  cancelTask,
-  clearFinishedTasks,
   createWorktree,
-  discardTask,
-  dispatchGoal,
   getDaemonInfo,
   importHistory,
   loadAgents,
   loadAppState,
   loadGitState,
   loadHistory,
-  loadProviderModels,
-  loadSettings,
-  mergeTask,
   promptDaemon,
   removeWorktree,
   replyPermission,
   saveAppState,
-  saveSettings,
   ensureDaemonInfo,
   waitForDaemon,
-  watchTasks,
 } from "./lib/daemon";
-import type {
-  DetectedAgent,
-  EnvInfo,
-  HistorySession,
-  PermissionRequest,
-  ProviderConfig,
-  Task,
-} from "./lib/daemon";
+import type { DetectedAgent, EnvInfo, HistorySession, PermissionRequest } from "./lib/daemon";
 import { isTauri, nowTime } from "./lib/env";
 
 function makeId() {
@@ -69,15 +52,6 @@ const fallbackSession: Session = {
   state: "idle",
 };
 
-/**
- * Sent to API-key backends. Unlike the CLIs they have no filesystem, so the
- * prompt must not imply they will edit code they cannot see.
- */
-const API_SYSTEM_PROMPT =
-  "你是 AgentDeck 桌面端里通过 API Key 直连的对话模型。你可以看到本会话的历史记录与交接摘要，" +
-  "但没有读写本机文件或执行命令的能力。请基于给出的上下文直接回答；如果任务需要改代码或跑命令，" +
-  "说明需要切换到同一窗口里的 CLI 执行器（Claude Code / Codex / Cursor Agent 等）。不要复述上下文。";
-
 function buildSession(meta: Agent): Session {
   const now = new Date().toISOString();
   return {
@@ -99,12 +73,6 @@ export default function App() {
   const [activeId, setActiveId] = useState("");
   const [messages, setMessages] = useState<Record<string, Message[]>>({});
   const [detection, setDetection] = useState<Record<string, DetectedAgent> | null>(null);
-  // API-key providers from Settings. Kept separate from `detection` because it
-  // is authoritative for the model list while detection is a CLI probe cache.
-  const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [discovered, setDiscovered] = useState<Record<string, string[]>>({});
-  const [discoverBusy, setDiscoverBusy] = useState<Record<string, boolean>>({});
   const [env, setEnv] = useState<EnvInfo | null>(null);
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [collapsed, setCollapsed] = useState(false);
@@ -130,10 +98,6 @@ export default function App() {
   const [autoApprove, setAutoApprove] = useState(false);
   // ACP agents stop mid-turn for permission; the turn is parked until answered.
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
-  // Task board: the daemon owns the queue, this window only mirrors it.
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [taskPlanning, setTaskPlanning] = useState(false);
-  const [taskBusy, setTaskBusy] = useState(false);
   // Transcripts the other CLIs already wrote for this workspace.
   const [history, setHistory] = useState<HistorySession[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -146,9 +110,7 @@ export default function App() {
   const savedRef = useRef<string>("");
   const hydratedRef = useRef(hydrated);
 
-  // CLIs + configured API providers, so the sidebar, picker and badges all
-  // resolve `provider:<id>` exactly like a built-in executor.
-  const catalog = useMemo<Agent[]>(() => agentCatalog(providers), [providers]);
+  const catalog = agents;
 
   const activeSession = useMemo(
     () => sessions.find((item) => item.id === activeId) ?? sessions[0] ?? fallbackSession,
@@ -195,25 +157,6 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [refreshDetection]);
-
-  /* ------------------------------------------------------------------- tasks */
-  useEffect(() => {
-    if (!isTauri) return;
-    // A long-lived subscription: reconnects on its own when the sidecar
-    // restarts, so the board heals without a window reload.
-    return watchTasks((list) => {
-      setTasks(list.tasks);
-      setTaskPlanning(list.planning);
-    });
-  }, []);
-
-  /* ---------------------------------------------------------------- settings */
-  useEffect(() => {
-    if (!isTauri) return;
-    void loadSettings().then((settings) => {
-      if (settings?.providers?.length) setProviders(settings.providers);
-    });
-  }, []);
 
   /* ---------------------------------------------------------------- hydrate */
   const hydrate = useCallback(async () => {
@@ -314,7 +257,6 @@ export default function App() {
       if (found) return found;
     }
     return (
-      catalog.find((item) => item.kind === "api") ??
       catalog.find((item) => detection?.[item.id]?.wired) ??
       catalog.find((item) => detection?.[item.id]?.found) ??
       catalog[0] ??
@@ -635,13 +577,8 @@ export default function App() {
     };
 
     const meta = catalog.find((item) => item.id === targetSession.agent);
-    const isApi = meta?.kind === "api";
-    // CLIs take a --model flag mapped from the display name; API providers take
-    // the id verbatim, which is also how custom/vendor-specific models work.
-    const cliModel = isApi ? targetSession.model : meta?.cliModels?.[targetSession.model];
-    const provider = isApi
-      ? providers.find((item) => `provider:${item.id}` === targetSession.agent)
-      : undefined;
+    // CLIs take a --model flag mapped from the display name.
+    const cliModel = meta?.cliModels?.[targetSession.model];
     const prompt = buildPrompt(text, {
       messages: history,
       allMessages: messages,
@@ -689,8 +626,6 @@ export default function App() {
         worktree: targetSession.worktree?.path,
         autoApprove,
         session: targetId,
-        provider,
-        system: isApi ? API_SYSTEM_PROMPT : undefined,
       },
     )
       .then((dispose) => {
@@ -749,60 +684,6 @@ export default function App() {
       ),
     );
     setNotice(`这个会话之后在 ${result.branch} 上运行，主工作区不会被改动`);
-  };
-
-  const handleDispatch = async (goal: string) => {
-    if (!goal.trim() || taskBusy) return;
-    setTaskBusy(true);
-    setTaskPlanning(true);
-    const result = await dispatchGoal(goal.trim(), autoApprove);
-    setTaskBusy(false);
-    if (!result?.ok) {
-      setTaskPlanning(false);
-      setNotice(`派发失败：${result?.error ?? "agentd 没有响应"}`);
-      return;
-    }
-    if (result.tasks) setTasks(result.tasks);
-    setTaskPlanning(Boolean(result.planning));
-    setNotice(`已拆成 ${result.tasks?.length ?? 0} 个任务，正在按可用执行器派发。`);
-  };
-
-  const handleCancelTask = (id: string) => {
-    void cancelTask(id).then((result) => {
-      if (!result?.ok) setNotice(`取消失败：${result?.error ?? "agentd 没有响应"}`);
-      else if (result.tasks) setTasks(result.tasks);
-    });
-  };
-
-  const handleMergeTask = (id: string) => {
-    setTaskBusy(true);
-    void mergeTask(id)
-      .then((result) => {
-        if (!result?.ok) {
-          setNotice(`合并失败：${result?.error ?? "agentd 没有响应"}`);
-          return;
-        }
-        if (result.tasks) setTasks(result.tasks);
-        setNotice("已合并回主干，对应工作树和临时分支都清理了。");
-      })
-      .finally(() => setTaskBusy(false));
-  };
-
-  const handleDiscardTask = (id: string) => {
-    void discardTask(id).then((result) => {
-      if (!result?.ok) {
-        setNotice(`清理失败：${result?.error ?? "agentd 没有响应"}`);
-        return;
-      }
-      if (result.tasks) setTasks(result.tasks);
-      setNotice("工作树和临时分支都删掉了。");
-    });
-  };
-
-  const handleClearTasks = () => {
-    void clearFinishedTasks().then((result) => {
-      if (result?.tasks) setTasks(result.tasks);
-    });
   };
 
   const cancel = () => {
@@ -941,57 +822,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  const openSettings = () => {
-    setSettingsOpen(true);
-    if (isTauri && providers.length === 0) {
-      void loadSettings().then((settings) => {
-        if (settings?.providers?.length) setProviders(settings.providers);
-      });
-    }
-  };
-
-  const persistSettings = (next: ProviderConfig[]) => {
-    const clean = next.filter((item) => item.name.trim() && item.baseUrl.trim());
-    setProviders(clean);
-    setSettingsOpen(false);
-    if (!isTauri) return;
-    void saveSettings({ providers: clean }).then((saved) => {
-      if (!saved) {
-        setNotice("保存设置失败：agentd 没有确认写入 SQLite");
-        return;
-      }
-      setProviders(saved.providers);
-      setNotice(
-        saved.providers.length
-          ? `已保存 ${saved.providers.length} 个 API Key 供应商，侧栏已可新建会话`
-          : "已清空 API Key 供应商",
-      );
-      refreshDetection();
-    });
-  };
-
-  const discoverModels = (provider: ProviderConfig) => {
-    setDiscoverBusy((prev) => ({ ...prev, [provider.id]: true }));
-    void loadProviderModels(provider)
-      .then((result) => {
-        if (!result) {
-          setNotice("拉取模型失败：agentd 没有响应");
-          return;
-        }
-        if (result.error) {
-          setNotice(`拉取模型失败：${result.error}`);
-          return;
-        }
-        setDiscovered((prev) => ({ ...prev, [provider.id]: result.models }));
-        setNotice(
-          result.models.length
-            ? `从 ${provider.name} 拉到 ${result.models.length} 个模型`
-            : `${provider.name} 没有返回模型列表，可手动填写`,
-        );
-      })
-      .finally(() => setDiscoverBusy((prev) => ({ ...prev, [provider.id]: false })));
-  };
-
   return (
     <div className="app-canvas">
       <div className="app-bg" />
@@ -1015,7 +845,6 @@ export default function App() {
           onOpenHandoff={() => setHandoff({ open: true, mode: "import" })}
           historyCount={history.length}
           onOpenHistory={openHistory}
-          onOpenSettings={openSettings}
           onRename={renameSession}
           onDelete={deleteSession}
         />
@@ -1141,7 +970,6 @@ export default function App() {
             worktreeBranch={activeSession.worktree?.branch ?? null}
             worktreeBusy={worktreeBusy}
             autoApprove={autoApprove}
-            apiMode={catalog.find((item) => item.id === agentId)?.kind === "api"}
             catalog={catalog}
             onSend={send}
             onCancel={cancel}
@@ -1160,28 +988,9 @@ export default function App() {
             sessions={sessions}
             onRemoveHandoff={removeHandoff}
             catalog={catalog}
-            tasks={tasks}
-            taskPlanning={taskPlanning}
-            taskBusy={taskBusy}
-            autoApprove={autoApprove}
-            onDispatch={(goal) => void handleDispatch(goal)}
-            onCancelTask={handleCancelTask}
-            onMergeTask={handleMergeTask}
-            onDiscardTask={handleDiscardTask}
-            onClearTasks={handleClearTasks}
           />
         </div>
       </div>
-
-      <SettingsDialog
-        open={settingsOpen}
-        providers={providers}
-        discovered={discovered}
-        busy={discoverBusy}
-        onClose={() => setSettingsOpen(false)}
-        onSave={persistSettings}
-        onDiscover={discoverModels}
-      />
 
       <HandoffDialog
         open={handoff.open}

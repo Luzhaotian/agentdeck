@@ -134,7 +134,6 @@ describe("daemon basics", () => {
       expect(agent).toHaveProperty("found");
       expect(agent).toHaveProperty("wired");
     }
-    expect(Array.isArray(agents.providers)).toBe(true);
     client.close();
   });
 
@@ -178,39 +177,6 @@ describe("daemon basics", () => {
     await client.next("ready");
     client.send({ type: "cancel" });
     expect(await client.next("done")).toMatchObject({ cancelled: true });
-    client.close();
-  });
-
-  test("settings round-trip without leaking the key into detection", async () => {
-    const client = await open();
-    await client.next("ready");
-    client.send({ type: "settings-get" });
-    expect((await client.next("settings")).settings.providers).toEqual([]);
-
-    client.send({
-      type: "settings-save",
-      settings: {
-        providers: [
-          {
-            id: "p1",
-            name: "本地",
-            protocol: "openai",
-            baseUrl: "http://127.0.0.1:9/v1",
-            apiKey: "",
-            models: ["m"],
-            defaultModel: "m",
-          },
-        ],
-      },
-    });
-    const saved = await client.next("settings");
-    expect(saved.settings.providers).toHaveLength(1);
-    expect(saved.settings.providers[0].hasKey).toBe(false);
-
-    client.send({ type: "agents" });
-    const agents = await client.next("agents", { timeout: 30_000 });
-    expect(agents.providers.map((p: any) => p.id)).toEqual(["p1"]);
-    expect(agents.providers[0]).not.toHaveProperty("apiKey");
     client.close();
   });
 });

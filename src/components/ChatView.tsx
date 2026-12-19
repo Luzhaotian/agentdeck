@@ -19,7 +19,7 @@ type Props = {
   pending: boolean;
   agentId: string;
   onOpenHandoff: () => void;
-  /** CLI executors plus API providers; used for badges. */
+  /** CLI executors; used for badges. */
   catalog?: Agent[];
 };
 

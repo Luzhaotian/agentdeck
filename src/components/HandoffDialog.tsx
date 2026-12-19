@@ -17,7 +17,7 @@ type Props = {
   onClose: () => void;
   onImport: (ids: string[]) => void;
   onSwitch: (agentId: string, ids: string[]) => void;
-  /** CLI executors plus API providers; filters which targets can take over. */
+  /** CLI executors; filters which targets can take over. */
   catalog?: Agent[];
 };
 

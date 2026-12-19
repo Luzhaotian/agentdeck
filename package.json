@@ -18,8 +18,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "commitlint": "commitlint --edit",
-    "prepare": "husky",
-    "orchestrator:probe": "bun scripts/orchestrator-probe.ts"
+    "prepare": "husky"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

@@ -69,8 +69,6 @@ export type Agent = {
   name: string;
   short: string;
   color: string;
-  /** cli = 本机命令行执行器；api = 通过 API Key 直连 */
-  kind: "cli" | "api";
   tagline: string;
   models: string[];
   /** 展示名 -> CLI 的 --model 取值；缺省表示不传，跟随 CLI 自己的默认路由 */
@@ -79,63 +77,12 @@ export type Agent = {
   defaultModel: string;
 };
 
-/**
- * A provider from Settings, shaped as an Agent so the sidebar, model picker and
- * chat view can treat it exactly like a CLI executor. `id` is `provider:<id>`;
- * the daemon routes that prefix to its HTTP backend.
- */
-export type ApiAgent = Agent & { kind: "api"; baseUrl: string; hasKey: boolean };
-
-type ProviderLike = {
-  id: string;
-  name: string;
-  models: string[];
-  defaultModel: string;
-  color?: string;
-  baseUrl?: string;
-  hasKey?: boolean;
-};
-
-/** Deterministic short badge text, so a provider keeps the same initials. */
-function providerShort(name: string): string {
-  const latin = name.replace(/[^a-zA-Z0-9]/g, "");
-  if (latin.length >= 2) return latin.slice(0, 2).toUpperCase();
-  return Array.from(name.trim()).slice(0, 2).join("") || "API";
-}
-
-export function agentFromProvider(provider: ProviderLike): ApiAgent {
-  return {
-    id: `provider:${provider.id}`,
-    name: provider.name,
-    short: providerShort(provider.name),
-    color: provider.color || "#8fa8ff",
-    kind: "api",
-    tagline: provider.baseUrl ? `API Key · ${provider.baseUrl}` : "API Key 直连",
-    models: provider.models.length ? provider.models : [provider.defaultModel],
-    defaultModel: provider.defaultModel,
-    baseUrl: provider.baseUrl ?? "",
-    hasKey: provider.hasKey ?? true,
-  };
-}
-
-/** A CLI agent plus every configured API provider, in display order. */
-export function agentCatalog(providers: readonly ProviderLike[] = []): Agent[] {
-  return [...agents, ...providers.map(agentFromProvider)];
-}
-
-/** Resolves an agent id (`claude`, `provider:abc`) against the full catalog. */
-export function findAgent(id: string | undefined, providers: readonly ProviderLike[] = []): Agent {
-  const catalog = agentCatalog(providers);
-  return catalog.find((item) => item.id === id) ?? catalog[0];
-}
-
 export const agents: Agent[] = [
   {
     id: "claude",
     name: "Claude Code",
     short: "CC",
     color: "#d9a066",
-    kind: "cli",
     tagline: "本机 claude CLI",
     models: ["Claude Sonnet 4.5", "Claude Opus 4.5", "Claude Haiku 4.5"],
     cliModels: {
@@ -150,7 +97,6 @@ export const agents: Agent[] = [
     name: "Codex",
     short: "CX",
     color: "#8fa8ff",
-    kind: "cli",
     tagline: "本机 codex CLI",
     models: ["GPT-5.3-Codex", "GPT-5.3"],
     defaultModel: "GPT-5.3-Codex",
@@ -160,7 +106,6 @@ export const agents: Agent[] = [
     name: "Cursor Agent",
     short: "CU",
     color: "#9be2c0",
-    kind: "cli",
     tagline: "本机 cursor-agent",
     models: ["Composer 2", "Claude Sonnet 4.5"],
     cliModels: { "Composer 2": "composer-2", "Claude Sonnet 4.5": "sonnet-4.5" },
@@ -171,7 +116,6 @@ export const agents: Agent[] = [
     name: "Qoder",
     short: "QD",
     color: "#c4a7ff",
-    kind: "cli",
     tagline: "qoderclicn / ACP",
     models: ["Qwen3.5-Coder-Plus", "Claude Sonnet 4.5"],
     defaultModel: "Qwen3.5-Coder-Plus",
@@ -181,7 +125,6 @@ export const agents: Agent[] = [
     name: "OpenCode",
     short: "OC",
     color: "#f2b8b5",
-    kind: "cli",
     tagline: "opencode acp",
     models: ["DeepSeek V4", "Gemini 3 Pro", "Kimi K2.5"],
     defaultModel: "DeepSeek V4",

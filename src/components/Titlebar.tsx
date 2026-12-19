@@ -11,7 +11,7 @@ type Props = {
   onModelChange: (agentId: string, model: string) => void;
   onToggleContext: () => void;
   onOpenHandoff: () => void;
-  /** CLI executors plus API providers, for the model menu. */
+  /** CLI executors, for the model menu. */
   catalog?: Agent[];
 };
 

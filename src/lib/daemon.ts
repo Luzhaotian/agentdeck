@@ -41,42 +41,7 @@ export type PromptOptions = {
   worktree?: string;
   /** Let the CLI run Bash/git/tests without a permission prompt. */
   autoApprove?: boolean;
-  /** Inline provider config for `provider:<id>` sessions (API-key backends). */
-  provider?: ProviderConfig;
-  /** System prompt for API-key backends; CLIs ignore it. */
-  system?: string;
 };
-
-export type ProviderProtocol = "openai" | "anthropic";
-
-/** An API-key backend the user configured in Settings. */
-export type ProviderConfig = {
-  id: string;
-  name: string;
-  protocol: ProviderProtocol;
-  baseUrl: string;
-  apiKey: string;
-  models: string[];
-  defaultModel: string;
-  color?: string;
-  headers?: Record<string, string>;
-  /**
-   * True when the key lives in the OS keychain: the persisted JSON drops
-   * apiKey, so without this flag the UI could not tell "configured" from
-   * "empty". loadSettings fills apiKey back in on macOS, but the flag keeps
-   * the state honest on every platform.
-   */
-  hasKey?: boolean;
-};
-
-/** What detection reports about a provider — never the key itself. */
-export type DetectedProvider = Omit<ProviderConfig, "apiKey" | "headers"> & {
-  hasKey: boolean;
-};
-
-export type Settings = { providers: ProviderConfig[] };
-
-export type ModelList = { id: string; models: string[]; error?: string };
 
 export type WorktreeResult =
   { ok: true; path: string; branch: string; repo: string } | { ok: false; error: string };
@@ -114,25 +79,6 @@ export type GitDiff = {
   error?: string;
 };
 
-export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
-
-export type Task = {
-  id: string;
-  goal: string;
-  title: string;
-  detail: string;
-  agent: string | null;
-  status: TaskStatus;
-  worktree?: { path: string; branch: string };
-  result?: string;
-  error?: string;
-  merged?: boolean;
-  createdAt: number;
-  startedAt?: number;
-  endedAt?: number;
-};
-
-export type TaskList = { tasks: Task[]; planning: boolean };
 export type DetectedAgent = {
   id: string;
   name: string;
@@ -162,8 +108,6 @@ export type EnvInfo = {
 
 export type AgentDetection = {
   agents: DetectedAgent[];
-  /** API-key backends from Settings; present even when no CLI is installed. */
-  providers?: DetectedProvider[];
   env: EnvInfo | null;
   error?: string;
 };
@@ -356,127 +300,9 @@ function wsRequest<T>(payload: unknown, expect: string, timeoutMs = 4000): Promi
 }
 
 /** Asks agentd which agent CLIs are actually installed on this machine. */
-/**
- * Long-lived subscription for the task board: the daemon pushes a fresh list
- * on every change. It reconnects on its own because the sidecar can restart
- * underneath the window.
- */
-export function watchTasks(onChange: (list: TaskList) => void): () => void {
-  let stopped = false;
-  let socket: WebSocket | null = null;
-  let timer: number | null = null;
-
-  const connect = async () => {
-    if (stopped) return;
-    const info = await getDaemonInfo();
-    if (stopped) return;
-    if (!info) {
-      timer = window.setTimeout(() => void connect(), 2500);
-      return;
-    }
-    socket = new WebSocket(
-      `ws://127.0.0.1:${info.port}/ws?token=${encodeURIComponent(info.token)}`,
-    );
-    socket.onopen = () => socket?.send(JSON.stringify({ type: "tasks" }));
-    socket.onmessage = (event) => {
-      try {
-        const data = JSON.parse(String(event.data));
-        if (data?.type !== "tasks") return;
-        onChange({
-          tasks: Array.isArray(data.tasks) ? data.tasks : [],
-          planning: Boolean(data.planning),
-        });
-      } catch {
-        /* ignore malformed frames */
-      }
-    };
-    socket.onclose = () => {
-      socket = null;
-      if (!stopped) timer = window.setTimeout(() => void connect(), 2500);
-    };
-    socket.onerror = () => {
-      try {
-        socket?.close();
-      } catch {
-        /* noop */
-      }
-    };
-  };
-
-  void connect();
-  return () => {
-    stopped = true;
-    if (timer) window.clearTimeout(timer);
-    try {
-      socket?.close();
-    } catch {
-      /* noop */
-    }
-  };
-}
-
-export type OrchestrateResult = { ok: boolean; error?: string; tasks?: Task[]; planning?: boolean };
-
-export async function dispatchGoal(goal: string, autoApprove: boolean) {
-  // Planning spawns a CLI and can legitimately take a couple of minutes.
-  return wsRequest<OrchestrateResult>(
-    { type: "orchestrate", goal, autoApprove },
-    "orchestrate-result",
-    240_000,
-  );
-}
-
-export async function cancelTask(id: string) {
-  return wsRequest<{ ok: boolean; error?: string; tasks?: Task[] }>(
-    { type: "task-cancel", id },
-    "task-cancel-result",
-    10_000,
-  );
-}
-
-export async function discardTask(id: string) {
-  return wsRequest<{ ok: boolean; error?: string; tasks?: Task[] }>(
-    { type: "task-discard", id },
-    "task-discard-result",
-    30_000,
-  );
-}
-
-export async function mergeTask(id: string) {
-  return wsRequest<{ ok: boolean; error?: string; tasks?: Task[] }>(
-    { type: "task-merge", id },
-    "task-merge-result",
-    60_000,
-  );
-}
-
-export async function clearFinishedTasks() {
-  return wsRequest<{ tasks?: Task[] }>({ type: "tasks-clear" }, "tasks", 10_000);
-}
 export async function loadAgents(): Promise<AgentDetection | null> {
   const reply = await wsRequest<AgentDetection>({ type: "agents" }, "agents", 8000);
   return reply ?? null;
-}
-
-/** Reads the API-key providers saved in the daemon's settings table. */
-export async function loadSettings(): Promise<Settings | null> {
-  const reply = await wsRequest<{ settings: Settings }>({ type: "settings-get" }, "settings");
-  return reply?.settings ?? null;
-}
-
-/** Persists providers (including keys) and returns what the daemon stored. */
-export async function saveSettings(settings: Settings): Promise<Settings | null> {
-  const reply = await wsRequest<{ settings: Settings }>(
-    { type: "settings-save", settings },
-    "settings",
-    8000,
-  );
-  return reply?.settings ?? null;
-}
-
-/** Asks a provider's own API which model ids it offers (no key is stored). */
-export async function loadProviderModels(provider: ProviderConfig): Promise<ModelList | null> {
-  return wsRequest<ModelList>({ type: "provider-models", provider }, "provider-models", 20_000);
 }
 
 export type HistoryTurn = { role: "user" | "assistant"; text: string };
@@ -613,8 +439,6 @@ export async function promptDaemon(
         worktree: options.worktree,
         autoApprove: options.autoApprove === true,
         session: options.session,
-        provider: options.provider,
-        system: options.system,
       }),
     );
   };

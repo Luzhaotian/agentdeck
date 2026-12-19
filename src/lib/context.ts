@@ -44,7 +44,7 @@ export function buildPrompt(
     cwd?: string;
     /** Skip the history block; the current request is the only new content. */
     skipHistory?: boolean;
-    /** Full catalog (CLIs + API providers) so handoff sections name them. */
+    /** Full catalog of CLI executors so handoff sections name them. */
     catalog?: Agent[];
   },
 ) {

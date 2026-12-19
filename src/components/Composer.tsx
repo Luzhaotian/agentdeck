@@ -25,9 +25,7 @@ type Props = {
   worktreeBusy?: boolean;
   /** Whether the next turn may run Bash/git/tests without a permission prompt. */
   autoApprove?: boolean;
-  /** True for API-key backends: no worktree, no auto-approve, no local tools. */
-  apiMode?: boolean;
-  /** CLI executors plus API providers, for the model chip badge. */
+  /** Executor metadata for the model chip badge. */
   catalog?: Agent[];
   onSend: (text: string) => void;
   onCancel: () => void;
@@ -47,7 +45,6 @@ export function Composer({
   worktreeBranch,
   worktreeBusy,
   autoApprove,
-  apiMode,
   catalog,
   onSend,
   onCancel,
@@ -128,8 +125,7 @@ export function Composer({
             <button
               type="button"
               onClick={onToggleWorktree}
-              disabled={worktreeBusy || apiMode}
-              hidden={apiMode}
+              disabled={worktreeBusy}
               title={
                 worktreeBranch
                   ? `退出隔离工作树 ${worktreeBranch}`
@@ -148,7 +144,6 @@ export function Composer({
             <button
               type="button"
               onClick={onToggleAutoApprove}
-              hidden={apiMode}
               title={
                 autoApprove
                   ? "自动批准命令：开 · 执行器可以跑 Bash、git、测试，不再弹权限（点按关闭）"
@@ -197,9 +192,7 @@ export function Composer({
             </div>
           </div>
           <div className="mt-1.5 text-center text-[9px] tracking-[0.01em] text-white/18">
-            {apiMode
-              ? "API Key 直连：只对话，不读写本机文件 · 每轮自动携带会话与交接摘要"
-              : "AgentDeck 会调用本机 CLI 并可能修改文件 · 每轮自动携带会话与交接摘要"}
+            AgentDeck 会调用本机 CLI 并可能修改文件 · 每轮自动携带会话与交接摘要
           </div>
         </div>
       </div>
